@@ -51,13 +51,20 @@ def stage_python(target, work):
         if relative == "torch/lib":
             # As DLLs e os módulos .so atendem à inferência. As bibliotecas estáticas servem para compilar extensões.
             ignored.update(name for name in names if name.endswith((".lib", ".a")))
+        if not WINDOWS and relative == "torchaudio/lib":
+            # O app usa SoundFile para WAV e o executável FFmpeg para MP3.
+            ignored.update({"_torchaudio_sox.so", "libtorchaudio_sox.so"})
+        if not WINDOWS and relative == "torio/lib":
+            ignored.update(name for name in names if name.endswith(".so"))
         return ignored.intersection(names)
 
     shutil.copytree(installed, target / packages, dirs_exist_ok=True, ignore=omit_build_files)
     packed_python = target / ("python.exe" if WINDOWS else "bin/python3.12")
     subprocess.run([str(packed_python), "-I", "-c",
                     "import fastapi, pymupdf, torch; from qwen_tts import Qwen3TTSModel; "
-                    "assert torch.ones(1).item() == 1"], check=True)
+                    "from torchaudio.functional import highpass_biquad, resample; "
+                    "audio = highpass_biquad(torch.zeros(80), 8000, 80); "
+                    "assert resample(audio, 8000, 16000).shape == (160,)"], check=True)
 
 
 def stage_ffmpeg(target, work):
