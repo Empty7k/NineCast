@@ -30,6 +30,8 @@ fn start_backend(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error
     let log = File::options().create(true).append(true).open(logs.join("server.log"))?;
     let mut command = Command::new(&python);
     command.arg("desktop_server.py").current_dir(backend)
+        // O AppRun do Linux pode apontar essas variáveis para o diretório usr do AppImage.
+        .env_remove("PYTHONHOME").env_remove("PYTHONPATH")
         .env("NINECAST_DATA_DIR", data).env("NINECAST_MODELS_DIR", models)
         .env("NINECAST_QWEN_PYTHON", &python).env("PYTHONUTF8", "1").env("PATH", path)
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::from(log));
