@@ -50,7 +50,9 @@ jobs:
         run: uv run --no-project --python 3.12.16 desktop/stage.py
 
       - name: Compilar pacote
-        run: npm exec --yes --package @tauri-apps/cli@2.13.0 -- tauri build --ci --bundles ${{ matrix.bundle }}
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: npm exec --yes --package @tauri-apps/cli@2.13.0 -- tauri build --verbose --ci --bundles ${{ matrix.bundle }}
 
       - uses: actions/upload-artifact@v7
         with:
