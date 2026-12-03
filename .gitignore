@@ -23,6 +23,9 @@ data/
 # Model and application caches
 .cache/
 graphify-out/
+src-tauri/runtime/
+src-tauri/stage-*/
+src-tauri/target/
 
 # Editors and operating systems
 .idea/

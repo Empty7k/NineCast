@@ -20,14 +20,23 @@ class LibraryTests(unittest.TestCase):
             os.utime(old, (1000000000, 1000000000))
             outside = root / "outside.mp3"
             outside.write_bytes(b"privado")
-            (folder / "link.mp3").symlink_to(outside)
+            link = folder / "link.mp3"
+            with self.subTest("Episódio é um link simbólico"):
+                try:
+                    link.symlink_to(outside)
+                except OSError as exc:
+                    if getattr(exc, "winerror", None) != 1314:
+                        raise
+                    self.skipTest("Windows sem permissão para criar links simbólicos.")
+                with mock.patch.object(config, "PODCASTS_DIR", folder), self.assertRaises(ValueError):
+                    library.delete_episode(link.name)
             (folder / "texto.txt").write_text("teste")
             with mock.patch.object(config, "PODCASTS_DIR", folder):
                 episodes = library.list_episodes()
                 self.assertEqual([e["filename"] for e in episodes], ["novo.mp3", "antigo.mp3"])
                 self.assertEqual(episodes[0]["path"], new)
                 self.assertEqual(episodes[0]["duration"], "--:--")
-                for bad in ("../outside.mp3", "/tmp/outside.mp3", "x\\outside.mp3", "texto.txt", "link.mp3"):
+                for bad in ("../outside.mp3", "/tmp/outside.mp3", "x\\outside.mp3", "texto.txt"):
                     with self.assertRaises(ValueError):
                         library.delete_episode(bad)
                 self.assertTrue(library.delete_episode("novo.mp3"))

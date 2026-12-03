@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -29,6 +30,18 @@ class QwenTests(unittest.TestCase):
         t = np.arange(rate) / rate
         sf.write(self.wav, 0.15 + 0.4 * np.sin(2 * np.pi * 200 * t) + 0.4 * np.sin(2 * np.pi * 20 * t), rate)
 
+    def assert_posix_mode(self, path, mode):
+        if os.name != "nt":
+            self.assertEqual(path.stat().st_mode & 0o777, mode)
+
+    def create_symlink(self, path, target, **kwargs):
+        try:
+            path.symlink_to(target, **kwargs)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) != 1314:
+                raise
+            self.skipTest("Windows sem permissão para criar links simbólicos.")
+
     def test_profile_published_with_restricted_permissions_and_original_hash(self):
         with mock.patch.object(qwen_tts, "_transcribe_prepared") as automatic:
             self.assertEqual(qwen_tts.register_voice("Minha voz", self.wav, "  Texto da gravação.  "),
@@ -36,9 +49,9 @@ class QwenTests(unittest.TestCase):
         automatic.assert_not_called()
         profile = config.VOICES_DIR / "qwen" / "Minha voz"
         self.assertEqual(qwen_tts.list_available_voices(), ["Minha voz"])
-        self.assertEqual(profile.stat().st_mode & 0o777, 0o700)
+        self.assert_posix_mode(profile, 0o700)
         for file in profile.iterdir():
-            self.assertEqual(file.stat().st_mode & 0o777, 0o600)
+            self.assert_posix_mode(file, 0o600)
         self.assertEqual(json.loads((profile / "profile.json").read_text()), {
             "ref_text": "Texto da gravação.",
             "sha256": hashlib.sha256(self.wav.read_bytes()).hexdigest(),
@@ -73,7 +86,7 @@ class QwenTests(unittest.TestCase):
         def transcribe(path):
             self.assertEqual(path.name, "reference.wav")
             self.assertNotEqual(path.read_bytes(), self.wav.read_bytes())
-            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assert_posix_mode(path, 0o600)
             return "Áudio transcrito."
 
         with mock.patch.object(qwen_tts, "_transcribe_prepared", side_effect=transcribe) as automatic:
@@ -82,7 +95,7 @@ class QwenTests(unittest.TestCase):
                 with self.subTest(text=text):
                     self.assertEqual(qwen_tts.register_voice(name, self.wav, text), "Áudio transcrito.")
                     profile = config.VOICES_DIR / "qwen" / name / "profile.json"
-                    self.assertEqual(json.loads(profile.read_text())["ref_text"], "Áudio transcrito.")
+                    self.assertEqual(json.loads(profile.read_text(encoding="utf-8"))["ref_text"], "Áudio transcrito.")
         self.assertEqual(automatic.call_count, 3)
 
     def test_failed_automatic_transcription_does_not_publish_profile(self):
@@ -123,7 +136,7 @@ class QwenTests(unittest.TestCase):
     def test_transcription_errors_are_clear_and_worker_is_reaped(self):
         for event, kind, message in (
             ({"error": "no_speech"}, ValueError, "fala transcritível"),
-            ({"error": "installation"}, RuntimeError, "faster-whisper.*--install-qwen-tts"),
+            ({"error": "installation"}, RuntimeError, "faster-whisper.*Qwen3-TTS"),
         ):
             with self.subTest(event=event):
                 process = mock.MagicMock()
@@ -158,7 +171,7 @@ class QwenTests(unittest.TestCase):
     def test_linked_profiles_are_excluded(self):
         qwen_tts.register_voice("voz", self.wav, "Texto.")
         root = config.VOICES_DIR / "qwen"
-        (root / "alias").symlink_to(root / "voz", target_is_directory=True)
+        self.create_symlink(root / "alias", root / "voz", target_is_directory=True)
         self.assertEqual(qwen_tts.list_available_voices(), ["voz"])
         with mock.patch.object(qwen_tts, "is_available", return_value=True):
             with self.assertRaises(FileNotFoundError):
@@ -166,10 +179,13 @@ class QwenTests(unittest.TestCase):
 
     def test_availability_detects_installed_isolated_package(self):
         venv = self.root / "isolado"
-        site = venv / "lib/python3.12/site-packages/qwen_tts"
+        executable = "Scripts/python.exe" if os.name == "nt" else "bin/python"
+        packages = "Lib/site-packages" if os.name == "nt" else "lib/python3.12/site-packages"
+        site = venv / packages / "qwen_tts"
         site.mkdir(parents=True)
-        (venv / "bin").mkdir()
-        (venv / "bin/python").symlink_to(sys.executable)
+        python = venv / executable
+        python.parent.mkdir()
+        python.touch(mode=0o700)
         with mock.patch.object(config, "QWEN_TTS_VENV_DIR", venv):
             self.assertFalse(qwen_tts.is_available())
             (site / "__init__.py").touch()
@@ -251,7 +267,7 @@ time.sleep(30)
                 self.assertEqual(metadata["reference_hashes"],
                                  [hashlib.sha256(p.read_bytes()).hexdigest() for p in sources[:count]])
                 for filename in ["reference.wav", *extras]:
-                    self.assertEqual((profile / filename).stat().st_mode & 0o777, 0o600)
+                    self.assert_posix_mode(profile / filename, 0o600)
         for invalid in ([], sources + [self.wav]):
             with self.assertRaisesRegex(ValueError, "1 a 3"):
                 qwen_tts.register_voice("inválida", invalid, "Texto.")
@@ -273,11 +289,12 @@ time.sleep(30)
             extra = profile / "extra_01.wav"
             extra.unlink()
             self.assertNotIn("voz-3", qwen_tts.list_available_voices())
-            extra.symlink_to(self.wav)
-            self.assertNotIn("voz-3", qwen_tts.list_available_voices())
             with self.assertRaises(FileNotFoundError):
                 qwen_tts.synthesize_chunks(["Trecho."], "voz-3", [output])
             worker.assert_not_called()
+            with self.subTest("Referência extra é um link simbólico"):
+                self.create_symlink(extra, self.wav)
+                self.assertNotIn("voz-3", qwen_tts.list_available_voices())
 
     def test_worker_combines_resampled_embeddings_and_preserves_icl(self):
         import torch

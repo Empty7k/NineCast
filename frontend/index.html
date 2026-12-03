@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>NineCast</title>
+  <link rel="stylesheet" href="/assets/style.css">
+  <script type="module" src="/assets/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span><span>NineCast</span></div>
+    <nav aria-label="Navegação">
+      <button class="nav" type="button" id="show-editor" aria-controls="studio" aria-current="page">Novo episódio</button>
+      <button class="nav" type="button" id="show-library" aria-controls="library">Biblioteca</button>
+    </nav>
+    <span class="connection" id="connection" role="status">Conectando</span>
+  </header>
+  <main>
+    <div id="notice" class="notice" role="status" hidden></div>
+    <section id="setup" class="panel setup" aria-labelledby="setup-heading" hidden>
+      <div><h2 id="setup-heading">Modelos de voz</h2><p id="setup-text"></p></div>
+      <button type="button" id="install-models">Baixar modelos</button>
+    </section>
+    <section id="studio" aria-labelledby="studio-heading">
+      <div class="page-head"><h1 id="studio-heading">Novo episódio</h1><p>Transforme um roteiro ou PDF em um episódio para ouvir no seu ritmo.</p></div>
+      <div class="studio-grid">
+        <div class="panel editor">
+          <div class="section-head"><h2>Roteiro</h2><label class="button secondary" for="pdf">Importar PDF<input type="file" id="pdf" accept="application/pdf,.pdf" class="visually-hidden"></label></div>
+          <label for="title">Título <span class="muted">opcional</span></label>
+          <input id="title" maxlength="160" placeholder="Ex.: Introdução a bancos de dados">
+          <label for="script">Texto do episódio</label>
+          <textarea id="script" rows="13" placeholder="Cole suas anotações ou importe um PDF com texto selecionável."></textarea>
+          <div class="metrics" aria-live="polite"><span id="words">0 palavras</span><span id="chunks">0 blocos</span><span id="minutes">0 min estimados</span></div>
+          <details id="ollama" class="disclosure">
+            <summary>Preparar roteiro com Ollama</summary>
+            <div class="fields">
+              <div><label for="script-mode">Formato</label><select id="script-mode"><option value="didatico">Roteiro didático</option><option value="resumo">Resumo de revisão</option></select></div>
+              <div><label for="ollama-model">Modelo local</label><input id="ollama-model" list="ollama-list" placeholder="Modelo configurado" maxlength="200"><datalist id="ollama-list"></datalist></div>
+            </div>
+            <div class="actions"><button type="button" class="secondary" id="ollama-refresh">Buscar modelos</button><button type="button" class="secondary" id="prepare-script">Preparar roteiro</button></div>
+          </details>
+        </div>
+        <aside class="controls">
+          <div class="panel voice">
+            <h2>Narração</h2>
+            <label for="engine">Motor</label><select id="engine"></select>
+            <p class="muted engine-info" id="engine-info"></p>
+            <label for="voice">Voz cadastrada</label><select id="voice"></select>
+            <label class="check" id="license-field" hidden><input type="checkbox" id="license">Aceito a licença não comercial do XTTS-v2</label>
+            <details id="voice-form" class="disclosure">
+              <summary>Cadastrar voz</summary>
+              <form id="voice-upload">
+                <label for="voice-name">Nome da voz</label><input id="voice-name" maxlength="100" required>
+                <label for="samples" id="samples-label">Amostras WAV</label><input id="samples" type="file" accept="audio/wav,.wav" multiple required>
+                <label class="check"><input type="checkbox" id="authorized" required>Tenho autorização para usar esta voz</label>
+                <div id="transcript-field" hidden>
+                  <label for="transcript">Transcrição da primeira amostra <span class="muted">opcional</span></label>
+                  <textarea id="transcript" rows="3" maxlength="5000"></textarea>
+                  <button type="button" class="secondary" id="transcribe">Transcrever amostra</button>
+                </div>
+                <button type="submit" class="secondary">Salvar voz</button>
+              </form>
+            </details>
+            <button type="button" id="generate" class="primary" disabled>Gerar episódio</button>
+          </div>
+          <section id="jobs" class="panel" aria-labelledby="jobs-heading" hidden>
+            <h2 id="jobs-heading">Tarefas</h2><ul id="job-list" class="job-list"></ul>
+          </section>
+        </aside>
+      </div>
+    </section>
+    <section id="library" aria-labelledby="library-heading" hidden>
+      <div class="page-head"><h1 id="library-heading">Biblioteca</h1><p>Seus episódios ficam disponíveis neste dispositivo.</p></div>
+      <div class="studio-grid">
+        <div class="panel collection">
+          <div class="section-head"><h2>Episódios</h2><button type="button" class="secondary" id="refresh-library">Atualizar</button></div>
+          <p id="empty-library" class="muted">Os episódios aparecem aqui quando estiverem prontos.</p>
+          <ul id="episode-list" class="episode-list"></ul>
+          <details class="disclosure"><summary>Importar biblioteca anterior</summary>
+            <form id="import-library"><label for="source">Caminho completo da pasta data</label><input id="source" required><button type="submit" class="secondary">Importar biblioteca</button></form>
+          </details>
+        </div>
+        <div class="panel player-panel" id="player-panel" hidden>
+          <h2 id="episode-title"></h2><p id="episode-info" class="muted"></p>
+          <audio id="audio" preload="metadata" controls></audio>
+          <div class="actions player-controls">
+            <button type="button" id="back" class="secondary" aria-label="Voltar 15 segundos">−15 s</button>
+            <button type="button" id="forward" class="secondary" aria-label="Avançar 15 segundos">+15 s</button>
+            <div><label class="visually-hidden" for="speed">Velocidade</label><select id="speed"><option value="1">1×</option><option value="1.25">1,25×</option><option value="1.5">1,5×</option><option value="2">2×</option></select></div>
+          </div>
+          <div class="actions"><a class="button secondary" id="download">Baixar MP3</a><button type="button" class="danger" id="delete">Excluir</button></div>
+        </div>
+      </div>
+    </section>
+  </main>
+  <dialog id="delete-dialog">
+    <form method="dialog"><h2>Excluir episódio?</h2><p id="delete-name"></p><div class="actions"><button value="cancel" class="secondary" autofocus>Cancelar</button><button value="delete" class="danger">Excluir</button></div></form>
+  </dialog>
+</body>
+</html>

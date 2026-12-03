@@ -53,15 +53,20 @@ def list_episodes() -> list[dict]:
     return episodes
 
 
-def delete_episode(filename: str) -> bool:
+def episode_file(filename: str) -> Path:
     if (not isinstance(filename, str) or not filename or filename in {".", ".."}
-            or "/" in filename or "\\" in filename or "\x00" in filename
+            or any(character in filename for character in "/\\\x00:")
             or Path(filename).suffix.lower() != ".mp3"):
         raise ValueError("Nome de episódio inválido.")
     path = config.PODCASTS_DIR / filename
+    if not stat.S_ISREG(path.lstat().st_mode):
+        raise ValueError("O episódio deve ser um arquivo MP3 comum, não um link.")
+    return path
+
+
+def delete_episode(filename: str) -> bool:
     try:
-        if not stat.S_ISREG(path.lstat().st_mode):
-            raise ValueError("O episódio deve ser um arquivo MP3 comum, não um link.")
+        path = episode_file(filename)
         path.unlink()
         return True
     except FileNotFoundError:

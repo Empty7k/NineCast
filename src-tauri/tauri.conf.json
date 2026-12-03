@@ -1,0 +1,14 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "NineCast",
+  "version": "0.6.0",
+  "identifier": "app.ninecast.desktop",
+  "build": { "frontendDist": "../frontend" },
+  "app": { "windows": [] },
+  "bundle": {
+    "active": true,
+    "resources": { "runtime/": "runtime/" },
+    "icon": ["icons/icon.ico", "icons/icon.png"],
+    "linux": { "appimage": { "bundleMediaFramework": true } }
+  }
+}
