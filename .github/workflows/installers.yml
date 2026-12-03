@@ -39,7 +39,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libfuse2 gstreamer1.0-plugins-good gstreamer1.0-plugins-base gstreamer1.0-libav
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libfuse2 libtbb12 gstreamer1.0-plugins-good gstreamer1.0-plugins-base gstreamer1.0-libav
 
       - name: Preparar Rust
         run: |
@@ -59,3 +59,4 @@ jobs:
           name: ninecast-${{ matrix.bundle }}
           path: ${{ matrix.artifacts }}
           if-no-files-found: error
+          compression-level: 0

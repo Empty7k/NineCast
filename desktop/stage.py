@@ -41,11 +41,23 @@ def stage_python(target, work):
     subprocess.run([uv, "sync", "--locked", "--project", str(ROOT / "desktop"), "--python", str(binary)],
                    env={**os.environ, "UV_PROJECT_ENVIRONMENT": str(environment)}, check=True)
     packages = Path("Lib/site-packages" if WINDOWS else "lib/python3.12/site-packages")
-    shutil.copytree(environment / packages, target / packages, dirs_exist_ok=True,
-                    ignore=shutil.ignore_patterns("__pycache__"))
+    installed = environment / packages
+
+    def omit_build_files(directory, names):
+        relative = Path(directory).relative_to(installed).as_posix()
+        ignored = {"__pycache__"}
+        if relative == "torch":
+            ignored.update({"include", "share", "test"})
+        if relative == "torch/lib":
+            # As DLLs e os módulos .so atendem à inferência. As bibliotecas estáticas servem para compilar extensões.
+            ignored.update(name for name in names if name.endswith((".lib", ".a")))
+        return ignored.intersection(names)
+
+    shutil.copytree(installed, target / packages, dirs_exist_ok=True, ignore=omit_build_files)
     packed_python = target / ("python.exe" if WINDOWS else "bin/python3.12")
     subprocess.run([str(packed_python), "-I", "-c",
-                    "import fastapi, pymupdf; from importlib.util import find_spec; assert find_spec('qwen_tts')"], check=True)
+                    "import fastapi, pymupdf, torch; from qwen_tts import Qwen3TTSModel; "
+                    "assert torch.ones(1).item() == 1"], check=True)
 
 
 def stage_ffmpeg(target, work):
