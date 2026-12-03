@@ -19,7 +19,13 @@ Abra [o NineCast](http://127.0.0.1:8000/) ou [a documentação da API](http://12
 
 No GitHub Actions, o workflow **Instaladores do NineCast** prepara um `.exe` NSIS em Windows e um AppImage em Linux. Os artefatos de cada execução ficam disponíveis para validação da beta.
 
-Para compilar localmente, use `uv`, Rust e os [pré-requisitos do Tauri](https://v2.tauri.app/start/prerequisites/) do sistema correspondente. Instale a CLI com `cargo install tauri-cli --version '^2' --locked` e prepare os recursos com `uv run --no-project --python 3.12.16 desktop/stage.py`. Compile com `cargo tauri build --ci --bundles nsis` no Windows ou `cargo tauri build --ci --bundles appimage` no Linux.
+Para compilar localmente, use `uv`, Rust e os [pré-requisitos do Tauri](https://v2.tauri.app/start/prerequisites/) do sistema correspondente. Instale a CLI com `cargo install tauri-cli --version '^2' --locked` e prepare os recursos com `uv run --no-project --python 3.12.16 desktop/stage.py`. No Windows, compile com `cargo tauri build --ci --bundles nsis`. No Linux, instale também a biblioteca TBB e indique ao empacotador onde estão as bibliotecas do PyTorch incluídas no pacote.
+
+```bash
+site="$PWD/src-tauri/runtime/python/lib/python3.12/site-packages"
+LD_LIBRARY_PATH="$site/torch/lib:$site/torchaudio/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+  APPIMAGE_EXTRACT_AND_RUN=1 cargo tauri build --ci --bundles appimage
+```
 
 O [plano da v0.6.0](docs/v0.6.0.md) contém os critérios de aceite de instalação, geração, reprodução e atualização.
 

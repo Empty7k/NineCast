@@ -49,10 +49,18 @@ jobs:
       - name: Preparar runtime e verificar dependências
         run: uv run --no-project --python 3.12.16 desktop/stage.py
 
-      - name: Compilar pacote
+      - name: Compilar AppImage
+        if: runner.os == 'Linux'
         env:
           APPIMAGE_EXTRACT_AND_RUN: '1'
-        run: npm exec --yes --package @tauri-apps/cli@2.13.0 -- tauri build --verbose --ci --bundles ${{ matrix.bundle }}
+        run: |
+          site="$PWD/src-tauri/runtime/python/lib/python3.12/site-packages"
+          export LD_LIBRARY_PATH="$site/torch/lib:$site/torchaudio/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          npm exec --yes --package @tauri-apps/cli@2.13.0 -- tauri build --verbose --ci --bundles appimage
+
+      - name: Compilar instalador Windows
+        if: runner.os == 'Windows'
+        run: npm exec --yes --package @tauri-apps/cli@2.13.0 -- tauri build --verbose --ci --bundles nsis
 
       - uses: actions/upload-artifact@v7
         with:
