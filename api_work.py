@@ -154,14 +154,14 @@ def transcribe(request: Request, file: Annotated[UploadFile, File()], authorized
 
 @router.post("/scripts/metrics")
 def script_metrics(payload: Script, engine: Engine):
-    from services import audio
+    from services import tts_text
 
     if config.DESKTOP and engine == "xtts":
         raise HTTPException(404, "Motor indisponível nesta distribuição.")
     words = len(payload.text.split())
-    normalized = audio.normalize_text_for_tts(payload.text)
+    normalized = tts_text.normalize_text_for_tts(payload.text)
     maximum = config.QWEN_TTS_MAX_CHARS if engine == "qwen3_06b" else config.XTTS_MAX_CHARS
-    return {"words": words, "chunks": len(audio.split_text_into_chunks(normalized, maximum)) if normalized.strip() else 0,
+    return {"words": words, "chunks": len(tts_text.split_text_into_chunks(normalized, maximum)) if normalized.strip() else 0,
             "minutes": words / 150}
 
 

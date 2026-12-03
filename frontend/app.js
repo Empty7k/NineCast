@@ -256,10 +256,23 @@ $("script").addEventListener("input", changeText);
 $("pdf").addEventListener("change", (event) => act(async () => {
   const file = event.target.files[0];
   if (!file) return;
-  event.target.value = "";
-  if ($("script").value.trim() && !confirm("Substituir o texto atual pelo conteúdo do PDF?")) return;
+  if (file.size > 25 * 1024 * 1024) {
+    event.target.value = "";
+    throw new Error("O PDF excede o limite de 25 MiB.");
+  }
+  const draft = $("script").value;
+  if (draft.trim() && !confirm("Substituir o texto atual pelo conteúdo do PDF?")) {
+    event.target.value = "";
+    return;
+  }
   notify("Extraindo texto do PDF…");
-  const result = await api("/scripts/extract-pdf", {method: "POST", headers: {"Content-Type": "application/pdf"}, body: file});
+  const bytes = await file.arrayBuffer();
+  event.target.value = "";
+  const result = await api("/scripts/extract-pdf", {method: "POST", headers: {"Content-Type": "application/pdf"}, body: bytes});
+  if ($("script").value !== draft && !confirm("O roteiro mudou durante a extração. Substituí-lo pelo PDF?")) {
+    notify("Roteiro atual preservado.");
+    return;
+  }
   $("script").value = result.text;
   changeText();
   notify("Texto extraído. Revise o roteiro antes de gerar.");

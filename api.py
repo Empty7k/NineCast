@@ -2,9 +2,9 @@
 
 import asyncio
 import hmac
-from concurrent.futures import ProcessPoolExecutor
+import json
+import sys
 from contextlib import asynccontextmanager
-from multiprocessing import get_context
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
@@ -14,7 +14,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from api_work import router
 import config
-from services import content, library, qwen_tts, tts_catalog
+from services import library, qwen_tts, tts_catalog
 from services.jobs import JobQueue
 
 
@@ -54,13 +54,11 @@ class ExtractedScript(BaseModel):
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    # PyMuPDF roda fora das threads da API. Spawn usa o mesmo caminho no Windows e no Linux.
-    with ProcessPoolExecutor(max_workers=1, mp_context=get_context("spawn")) as pdf_executor:
-        jobs = JobQueue()
-        try:
-            yield {"pdf_executor": pdf_executor, "jobs": jobs}
-        finally:
-            jobs.close()
+    jobs = JobQueue()
+    try:
+        yield {"pdf_slot": asyncio.Semaphore(1), "jobs": jobs}
+    finally:
+        jobs.close()
 
 
 app = FastAPI(title="NineCast", lifespan=lifespan, openapi_url=None if config.DESKTOP else "/openapi.json")
@@ -146,14 +144,26 @@ async def extract_pdf(request: Request) -> ExtractedScript:
             raise HTTPException(status_code=413, detail="O PDF excede o limite de 25 MiB.")
         data.extend(chunk)
 
-    loop = asyncio.get_running_loop()
-    try:
-        text = await loop.run_in_executor(request.state.pdf_executor, content.extract_pdf_text, bytes(data))
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    except RuntimeError as exc:
-        raise HTTPException(status_code=500, detail="Não foi possível extrair o texto do PDF.") from exc
-    return ExtractedScript(text=text)
+    async with request.state.pdf_slot:
+        # PyMuPDF roda em um processo com sua própria entrada padrão.
+        worker = await asyncio.create_subprocess_exec(
+            sys.executable, "-m", "services.content",
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        )
+        try:
+            output, _ = await asyncio.wait_for(worker.communicate(bytes(data)), timeout=90)
+        except TimeoutError as exc:
+            raise HTTPException(504, "A extração do PDF excedeu o tempo de espera.") from exc
+        finally:
+            if worker.returncode is None:
+                worker.kill()
+                await worker.wait()
+    if worker.returncode:
+        raise HTTPException(500, "Não foi possível extrair o texto do PDF.")
+    result = json.loads(output)
+    if "error" in result:
+        raise HTTPException(422, result["error"])
+    return ExtractedScript(text=result["text"])
 
 
 FRONTEND = config.BASE_DIR / "frontend"

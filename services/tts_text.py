@@ -226,3 +226,71 @@ def normalize_text_for_tts(text: str) -> str:
         return sign + result + suffix
 
     return re.sub(r"(?<!\w)(?:" + pattern + r")(?!\w)", replace, normalized)
+
+
+_ABBREVIATIONS = {
+    "sr.", "sra.", "srta.", "dr.", "dra.", "prof.", "profa.", "ex.",
+    "p.ex.", "etc.", "vs.", "av.", "nº.", "no.", "pág.", "fig.",
+}
+_ENDING = re.compile(r"[.!?;]+[\"'’”»\)\]]*(?=\s|$)")
+_INTERMEDIATE = re.compile(r"(?:[, :]|--)[\"'’”»\)\]]*(?=\s|$)")
+
+
+def _terminal_breaks(text: str) -> list[int]:
+    breaks = []
+    for match in _ENDING.finditer(text):
+        end = match.end()
+        word = text[:match.start()].split()[-1] if text[:match.start()].split() else ""
+        punctuation = match.group().rstrip("\"'’”»)]")
+        token = (word + punctuation).lower().strip("\"'‘“«(")
+        if (punctuation == "." and (token in _ABBREVIATIONS
+                or re.fullmatch(r"(?:[a-zá-ú]\.){1,}", token, re.IGNORECASE))):
+            continue
+        breaks.append(end)
+    return breaks
+
+
+def _paragraph_chunks(paragraph: str, max_chars: int) -> list[str]:
+    remaining = " ".join(paragraph.split())
+    chunks = []
+    while len(remaining) > max_chars:
+        terminal = [p for p in _terminal_breaks(remaining) if 20 <= p <= max_chars]
+        intermediate = [m.end() for m in _INTERMEDIATE.finditer(remaining)
+                        if 20 <= m.end() <= max_chars and m.group().strip()]
+        whitespace = [m.start() for m in re.finditer(r"\s+", remaining)
+                      if 20 <= m.start() <= max_chars]
+        # Prioriza o fim de frase, depois pontuação intermediária e limites de palavras.
+        cut = (terminal or intermediate or whitespace or [max_chars])[-1]
+        chunk, remaining = remaining[:cut].strip(), remaining[cut:].strip()
+        if chunk:
+            chunks.append(chunk)
+    if remaining:
+        chunks.append(remaining)
+    # Se o último pedaço for muito curto, redistribui palavras do anterior quando possível.
+    if len(chunks) > 1 and len(chunks[-1]) < 20:
+        previous, tail = chunks[-2:]
+        while len(tail) < 20 and " " in previous:
+            prefix, last = previous.rsplit(" ", 1)
+            candidate = f"{last} {tail}"
+            if len(prefix) < 20 or len(candidate) > max_chars:
+                break
+            previous, tail = prefix, candidate
+        chunks[-2:] = [previous, tail]
+    return chunks
+
+
+def chunks_with_paragraphs(text: str, max_chars: int) -> list[tuple[str, int]]:
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("Digite um texto não vazio para gerar o podcast.")
+    if not isinstance(max_chars, int) or isinstance(max_chars, bool) or max_chars < 20:
+        raise ValueError("max_chars deve ser um inteiro de pelo menos 20 caracteres.")
+    chunks = []
+    paragraphs = [p for p in re.split(r"\r\n|\r|\n", text) if p.strip()]
+    for index, paragraph in enumerate(paragraphs):
+        chunks.extend((chunk, index) for chunk in _paragraph_chunks(paragraph, max_chars))
+    return chunks
+
+
+def split_text_into_chunks(text: str, max_chars: int = 220) -> list[str]:
+    """Fatia texto bruto; normalize antes para estimar os blocos reais de TTS."""
+    return [chunk for chunk, _ in chunks_with_paragraphs(text, max_chars)]
