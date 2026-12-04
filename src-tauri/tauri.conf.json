@@ -10,6 +10,12 @@
     "resources": { "runtime/": "runtime/" },
     "icon": ["icons/icon.ico", "icons/icon.png"],
     "linux": { "appimage": { "bundleMediaFramework": true } },
-    "windows": { "nsis": { "compression": "zlib" } }
+    "windows": {
+      "nsis": {
+        "compression": "zlib",
+        "installerIcon": "icons/icon.ico",
+        "installerHooks": "nsis/install-path.nsh"
+      }
+    }
   }
 }

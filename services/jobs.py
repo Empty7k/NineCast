@@ -5,6 +5,7 @@ import os
 import queue
 import sys
 import tempfile
+from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock, Thread
@@ -37,10 +38,14 @@ class JobQueue:
         self._thread = Thread(target=self._run_queue, daemon=True)
         self._thread.start()
 
-    def submit(self, kind, payload, uploads=None):
+    def submit(self, kind, payload, uploads=None, *, reuse_active=False):
         with self._lock:
             if self._closed:
                 raise RuntimeError("A fila está encerrando.")
+            if reuse_active:
+                for existing in reversed(self._jobs.values()):
+                    if existing.kind == kind and existing.status in {"queued", "running"}:
+                        return self._copy(existing)
             job = Job(uuid4().hex, kind)
             self._jobs[job.id] = job
             self._pending.put((job, payload, uploads))
@@ -48,7 +53,19 @@ class JobQueue:
 
     @staticmethod
     def _copy(job):
-        return Job(**vars(job))
+        return deepcopy(job)
+
+    def list(self):
+        with self._lock:
+            recent = []
+            finished = 0
+            for job in reversed(self._jobs.values()):
+                if job.status not in {"queued", "running"}:
+                    if finished >= 6:
+                        continue
+                    finished += 1
+                recent.append(self._copy(job))
+            return recent[::-1]
 
     def get(self, job_id):
         with self._lock:

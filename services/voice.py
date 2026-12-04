@@ -15,6 +15,7 @@ import soundfile as sf
 import torch
 
 import config
+from services.voice_profiles import is_link, validate_name, voices_dir
 
 _model = None
 _lock = threading.RLock()
@@ -37,17 +38,27 @@ def _is_memory_error(exc: RuntimeError) -> bool:
 
 
 def _cache_path(voice_name: str) -> Path:
-    if (not isinstance(voice_name, str) or not voice_name.strip()
-            or voice_name != voice_name.strip() or voice_name in {".", ".."}
-            or "/" in voice_name or "\\" in voice_name or "\x00" in voice_name):
-        raise ValueError("Informe um nome de voz válido, sem caminhos ou barras.")
-    return config.VOICES_DIR / f"{voice_name}.latents.pt"
+    validate_name(voice_name)
+    filename = f"{voice_name}.latents.pt"
+    if len(filename.encode("utf-8")) > 255:
+        raise ValueError("O nome da voz é longo demais.")
+    path = voices_dir() / filename
+    if is_link(path):
+        raise ValueError("O arquivo da voz não pode ser um link.")
+    return path
+
+
+def delete_voice(name: str):
+    path = _cache_path(name)
+    if not path.is_file():
+        raise FileNotFoundError("Voz não encontrada.")
+    path.unlink()
 
 
 def list_available_voices() -> list[str]:
     """Lista perfis com latentes salvos; WAVs isolados não são perfis ainda."""
     suffix = ".latents.pt"
-    return sorted(p.name[:-len(suffix)] for p in config.VOICES_DIR.glob(f"*{suffix}") if p.is_file())
+    return sorted(p.name[:-len(suffix)] for p in voices_dir().glob(f"*{suffix}") if p.is_file() and not is_link(p))
 
 
 def _get_model():
@@ -115,14 +126,14 @@ def _prepare_reference(source: Path, destination: Path, *, highpass_hz: float | 
     try:
         audio, rate = sf.read(source, dtype="float32", always_2d=True)
     except (OSError, RuntimeError) as exc:
-        raise ValueError(f"Não foi possível ler o áudio de referência: {source}") from exc
+        raise ValueError("Não foi possível ler a amostra de áudio. Confira se o arquivo está íntegro.") from exc
     audio = audio.mean(axis=1)
     if not audio.size or not np.isfinite(audio).all() or not np.any(audio):
-        raise ValueError(f"Áudio de referência vazio, silencioso ou inválido: {source}")
+        raise ValueError("Áudio de referência vazio, silencioso ou inválido.")
     # Antes da detecção de fala, pois um offset pode esconder os silêncios.
     audio = audio - np.mean(audio, dtype=np.float64)
     if not np.any(audio):
-        raise ValueError(f"Áudio de referência sem sinal útil após remover DC: {source}")
+        raise ValueError("Áudio de referência sem sinal útil após remover DC.")
     if highpass_hz is not None:
         from scipy.signal import butter, sosfilt
 
@@ -156,13 +167,13 @@ def _prepare_reference(source: Path, destination: Path, *, highpass_hz: float | 
         if remaining == 0:
             break
     if not parts or sum(len(p) for p in parts) < rate * 0.33:
-        raise ValueError(f"Áudio de referência curto demais após o preparo: {source}")
+        raise ValueError("Áudio de referência curto demais após o preparo.")
     prepared = np.concatenate(parts)
     # Os cortes podem mudar a média; recentra antes de definir o pico final.
     prepared = prepared - np.mean(prepared, dtype=np.float64)
     peak = np.max(np.abs(prepared))
     if peak <= np.finfo(np.float32).tiny:
-        raise ValueError(f"Áudio de referência sem sinal útil após o preparo: {source}")
+        raise ValueError("Áudio de referência sem sinal útil após o preparo.")
     prepared = (prepared / peak) * 10 ** (-1 / 20)
     sf.write(destination, prepared, rate, subtype="FLOAT")
 

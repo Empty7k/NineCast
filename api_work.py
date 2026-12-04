@@ -1,21 +1,24 @@
 """Rotas para vozes, tarefas e reprodução de episódios."""
 
 import tempfile
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
+from starlette.concurrency import run_in_threadpool
 
 import config
-from services import library, model_setup
+from services import library, model_setup, ui_state
 from services.jobs import Job
+from services.reference_audio import EXTENSIONS
+from services.voice_profiles import validate_name
 
 
 router = APIRouter(prefix="/api")
 Engine = Literal["xtts", "qwen3_06b"]
-WAV_LIMIT = 25 * 1024 * 1024
+AUDIO_LIMIT = 25 * 1024 * 1024
 
 
 class Script(BaseModel):
@@ -62,30 +65,24 @@ def _ready_engine(engine, accept_license=False):
     return service
 
 
-def _voice_name(name):
-    if (not name or name != name.strip() or name.startswith(".") or name.endswith(".")
-            or any(character in '<>:"/\\|?*' or ord(character) < 32 for character in name)
-            or PureWindowsPath(name).is_reserved()):
-        raise HTTPException(422, "Informe um nome de voz válido, sem caracteres reservados.")
-
-
 def _submit_uploads(request, kind, payload, files):
     config.DATA_DIR.mkdir(parents=True, exist_ok=True)
     directory = tempfile.TemporaryDirectory(prefix=".voice-upload-", dir=config.DATA_DIR)
     try:
         paths = []
         for index, file in enumerate(files, 1):
-            if Path(file.filename or "").suffix.lower() != ".wav":
-                raise HTTPException(422, "Selecione arquivos de referência WAV.")
-            with (Path(directory.name) / f"reference-{index}.wav").open("wb") as output:
+            extension = Path(file.filename or "").suffix.lower()
+            if extension not in EXTENSIONS:
+                raise HTTPException(422, "Selecione amostras WAV, MP3, M4A, OGG ou OPUS.")
+            with (Path(directory.name) / f"reference-{index}{extension}").open("wb") as output:
                 copied = 0
                 while chunk := file.file.read(1024 * 1024):
                     copied += len(chunk)
-                    if copied > WAV_LIMIT:
-                        raise HTTPException(413, "Cada referência WAV deve ter até 25 MiB.")
+                    if copied > AUDIO_LIMIT:
+                        raise HTTPException(413, "Cada amostra de áudio deve ter até 25 MiB.")
                     output.write(chunk)
                 if not copied:
-                    raise HTTPException(422, "Um dos arquivos WAV está vazio.")
+                    raise HTTPException(422, "Uma das amostras de áudio está vazia.")
                 paths.append(output.name)
         return request.state.jobs.submit(kind, {**payload, "files": paths}, directory)
     except BaseException:
@@ -108,7 +105,7 @@ def start_setup(request: Request) -> Job:
 
     if not qwen_tts.is_available():
         raise HTTPException(409, f"Instale o Qwen3-TTS com {qwen_tts.INSTALL_COMMAND}.")
-    return request.state.jobs.submit("models", {})
+    return request.state.jobs.submit("models", {}, reuse_active=True)
 
 
 @router.post("/library/import", status_code=202)
@@ -131,12 +128,15 @@ def register_voice(
     transcript: Annotated[str, Form(max_length=5000)] = "", accept_license: Annotated[bool, Form()] = False,
 ) -> Job:
     service = _ready_engine(engine, accept_license)
-    _voice_name(name)
+    try:
+        validate_name(name)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
     if not authorized:
         raise HTTPException(422, "Confirme que você tem autorização para usar essa voz.")
     limit = 3 if engine == "qwen3_06b" else 5
     if not 1 <= len(files) <= limit:
-        raise HTTPException(422, f"Selecione de 1 a {limit} arquivos WAV.")
+        raise HTTPException(422, f"Selecione de 1 a {limit} amostras de áudio.")
     if name in service.list_available_voices():
         raise HTTPException(409, "Já existe uma voz com esse nome.")
     return _submit_uploads(request, "voice", {
@@ -150,6 +150,28 @@ def transcribe(request: Request, file: Annotated[UploadFile, File()], authorized
     if not authorized:
         raise HTTPException(422, "Confirme que você tem autorização para usar essa voz.")
     return _submit_uploads(request, "transcribe", {"engine": "qwen3_06b"}, [file])
+
+
+@router.get("/tts/engines/qwen3_06b/voices/{name}/reference")
+def voice_reference(name: str):
+    from services import qwen_tts
+
+    try:
+        path = qwen_tts.reference_file(name)
+    except (ValueError, FileNotFoundError, NotADirectoryError, PermissionError) as exc:
+        raise HTTPException(404, "Referência de voz não encontrada.") from exc
+    return FileResponse(path, media_type="audio/wav", headers={"Cache-Control": "no-store"})
+
+
+@router.delete("/tts/engines/{engine}/voices/{name}", status_code=204)
+def delete_voice(engine: Engine, name: str):
+    try:
+        _engine(engine).delete_voice(name)
+    except (ValueError, FileNotFoundError, NotADirectoryError) as exc:
+        raise HTTPException(404, "Voz não encontrada.") from exc
+    except PermissionError as exc:
+        raise HTTPException(409, "Feche a referência de áudio e tente excluir a voz novamente.") from exc
+    return Response(status_code=204)
 
 
 @router.post("/scripts/metrics")
@@ -193,6 +215,35 @@ def job_status(request: Request, job_id: str) -> Job:
     return job
 
 
+@router.get("/jobs")
+def list_jobs(request: Request) -> list[Job]:
+    return request.state.jobs.list()
+
+
+@router.get("/state")
+def get_state(response: Response) -> ui_state.State:
+    response.headers["Cache-Control"] = "no-store"
+    return ui_state.load()
+
+
+@router.put("/state", status_code=204)
+async def save_state(request: Request):
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(data) + len(chunk) > ui_state.MAX_BODY_BYTES:
+            raise HTTPException(413, "O estado enviado excede o tamanho permitido.")
+        data.extend(chunk)
+    try:
+        patch = ui_state.StateUpdate.model_validate_json(data)
+    except ValidationError as exc:
+        raise HTTPException(422, "Revise o tamanho do rascunho e as posições dos episódios.") from exc
+    try:
+        await run_in_threadpool(ui_state.update, patch)
+    except ValueError as exc:
+        raise HTTPException(422, "Estado ou nome de episódio inválido.") from exc
+    return Response(status_code=204)
+
+
 @router.post("/jobs/{job_id}/cancel")
 def cancel_job(request: Request, job_id: str) -> Job:
     job = request.state.jobs.cancel(job_id)
@@ -214,7 +265,7 @@ def episode_audio(filename: str, download: bool = False):
 @router.delete("/episodes/{filename}", status_code=204)
 def delete_episode(filename: str):
     try:
-        deleted = library.delete_episode(filename)
+        deleted = ui_state.delete_episode(filename)
     except ValueError as exc:
         raise HTTPException(404, "Episódio não encontrado.") from exc
     except PermissionError as exc:

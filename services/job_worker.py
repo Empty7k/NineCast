@@ -33,17 +33,19 @@ def run_job(job, progress):
         os.environ["COQUI_TOS_AGREED"] = "1"
     if uses_qwen and not qwen_tts.is_available():
         raise RuntimeError(f"Qwen3-TTS indisponível. Execute {qwen_tts.INSTALL_COMMAND}.")
-    if kind == "transcribe":
-        return {"text": qwen_tts.transcribe_reference(Path(job["files"][0]))}
-    if kind == "voice":
-        if job["name"] in voice_service.list_available_voices():
+    if kind in {"voice", "transcribe"}:
+        from services.reference_audio import wav_references
+
+        if kind == "voice" and job["name"] in voice_service.list_available_voices():
             raise ValueError("Já existe uma voz com esse nome.")
-        paths = [Path(path) for path in job["files"]]
-        if uses_qwen:
-            transcript = qwen_tts.register_voice(job["name"], paths, job["transcript"])
-            return {"name": job["name"], "transcript": transcript}
-        voice.get_or_create_voice_latents(job["name"], paths)
-        return {"name": job["name"]}
+        with wav_references(job["files"], job["work"]) as paths:
+            if kind == "transcribe":
+                return {"text": qwen_tts.transcribe_reference(paths[0])}
+            if uses_qwen:
+                transcript = qwen_tts.register_voice(job["name"], paths, job["transcript"])
+                return {"name": job["name"], "transcript": transcript}
+            voice.get_or_create_voice_latents(job["name"], paths)
+            return {"name": job["name"]}
     if kind == "episode":
         if job["name"] not in voice_service.list_available_voices():
             raise ValueError("Cadastre e selecione uma voz do motor escolhido.")

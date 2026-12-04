@@ -88,7 +88,8 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 413)
 
     def test_media_supports_range_download_and_delete(self):
-        with tempfile.TemporaryDirectory() as directory, patch.object(config, "PODCASTS_DIR", Path(directory)):
+        with tempfile.TemporaryDirectory() as directory, patch.object(config, "DATA_DIR", Path(directory)), \
+             patch.object(config, "PODCASTS_DIR", Path(directory)):
             (config.PODCASTS_DIR / "demo.mp3").write_bytes(b"0123456789")
             partial = self.client.get("/api/episodes/demo.mp3/audio", headers={"Range": "bytes=2-5"})
             self.assertEqual(partial.status_code, 206)

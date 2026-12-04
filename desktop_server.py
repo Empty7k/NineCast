@@ -33,7 +33,8 @@ def main():
                     if self.started:
                         print(json.dumps({"port": port, "token": token}), flush=True)
 
-            settings = uvicorn.Config("api:app", host="127.0.0.1", port=port, access_log=False)
+            settings = uvicorn.Config("api:app", host="127.0.0.1", port=port, access_log=False,
+                                      timeout_graceful_shutdown=3)
             server = DesktopServer(settings)
 
             def wait_for_window():

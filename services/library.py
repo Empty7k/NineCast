@@ -53,12 +53,16 @@ def list_episodes() -> list[dict]:
     return episodes
 
 
-def episode_file(filename: str) -> Path:
+def validate_filename(filename: str) -> str:
     if (not isinstance(filename, str) or not filename or filename in {".", ".."}
             or any(character in filename for character in "/\\\x00:")
             or Path(filename).suffix.lower() != ".mp3"):
         raise ValueError("Nome de episódio inválido.")
-    path = config.PODCASTS_DIR / filename
+    return filename
+
+
+def episode_file(filename: str) -> Path:
+    path = config.PODCASTS_DIR / validate_filename(filename)
     if not stat.S_ISREG(path.lstat().st_mode):
         raise ValueError("O episódio deve ser um arquivo MP3 comum, não um link.")
     return path

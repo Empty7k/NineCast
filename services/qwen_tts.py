@@ -8,9 +8,11 @@ import subprocess
 import tempfile
 from collections.abc import Sequence
 from pathlib import Path
+from threading import Lock
 from typing import Callable
 
 import config
+from services.voice_profiles import is_link, validate_name, voices_dir
 
 INSTALL_COMMAND = (
     r".\ninecast.ps1 -InstallQwenTts" if os.name == "nt" else "./ninecast.sh --install-qwen-tts"
@@ -18,6 +20,7 @@ INSTALL_COMMAND = (
 _INSTALL_HINT = f"Execute `{INSTALL_COMMAND}` para instalar o Qwen3-TTS."
 _DEFAULT_MODEL = "Qwen/Qwen3-TTS-12Hz-0.6B-Base"
 _EXTRA_NAMES = ("extra_01.wav", "extra_02.wav")
+_delete_lock = Lock()
 
 
 def _python() -> Path:
@@ -42,28 +45,27 @@ def is_available() -> bool:
 
 
 def _profiles_dir() -> Path:
-    root = config.VOICES_DIR / "qwen"
-    if root.is_symlink():
+    root = voices_dir() / "qwen"
+    if is_link(root):
         raise ValueError("O diretório de vozes Qwen não pode ser um link simbólico.")
     return root
 
 
 def _profile_path(name: str) -> Path:
-    if (not isinstance(name, str) or not name or name != name.strip()
-            or name.startswith(".") or any(c in name for c in "/\\")
-            or any(ord(c) < 32 for c in name) or len(name.encode("utf-8")) > 255):
-        raise ValueError("Informe um nome de voz válido, sem caminhos ou barras.")
+    validate_name(name)
     return _profiles_dir() / name
 
 
 def _read_profile(path: Path) -> dict | None:
-    if path.is_symlink() or not path.is_dir() or not all(
-        (path / filename).is_file() and not (path / filename).is_symlink()
+    if is_link(path) or not path.is_dir() or not all(
+        (path / filename).is_file() and not is_link(path / filename)
         for filename in ("reference.wav", "profile.json")
     ):
         return None
     try:
         metadata = json.loads((path / "profile.json").read_text(encoding="utf-8"))
+    except PermissionError:
+        raise
     except (OSError, ValueError):
         return None
     if not isinstance(metadata, dict):
@@ -71,13 +73,44 @@ def _read_profile(path: Path) -> dict | None:
     extras = metadata.get("extra_references", [])
     if not isinstance(extras, list) or extras != list(_EXTRA_NAMES[:len(extras)]):
         return None
-    if any(not (path / name).is_file() or (path / name).is_symlink() for name in extras):
+    if any(not (path / name).is_file() or is_link(path / name) for name in extras):
         return None
     return metadata
 
 
 def _has_profile(path: Path) -> bool:
-    return _read_profile(path) is not None
+    try:
+        return _read_profile(path) is not None
+    except PermissionError:
+        return False
+
+
+def reference_file(name: str) -> Path:
+    path = _profile_path(name)
+    if _read_profile(path) is None:
+        raise FileNotFoundError("Referência de voz não encontrada.")
+    return path / "reference.wav"
+
+
+def delete_voice(name: str):
+    with _delete_lock:
+        profile = reference_file(name).parent
+        files = list(profile.iterdir())
+        if any(is_link(file) or not file.is_file() for file in files):
+            raise ValueError("Perfil de voz inválido.")
+        # Guarde os arquivos até que todos possam ser removidos, inclusive no Windows.
+        with tempfile.TemporaryDirectory(dir=profile.parent, prefix=".excluir-") as temporary:
+            moved = []
+            try:
+                for file in files:
+                    staged = Path(temporary) / file.name
+                    file.rename(staged)
+                    moved.append((staged, file))
+                profile.rmdir()
+            except OSError:
+                for staged, file in reversed(moved):
+                    staged.rename(file)
+                raise
 
 
 def list_available_voices() -> list[str]:

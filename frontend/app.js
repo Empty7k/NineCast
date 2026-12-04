@@ -1,5 +1,7 @@
 const $ = (id) => document.getElementById(id);
 const audio = $("audio");
+const referenceAudio = $("reference-audio");
+let previewName = null;
 const terminal = new Set(["succeeded", "failed", "cancelled"]);
 const tracked = new Map();
 const captions = {episode: "Gerar episódio", voice: "Cadastrar voz", transcribe: "Transcrever amostra", script: "Preparar roteiro", ollama_models: "Buscar modelos do Ollama", models: "Baixar modelos", import: "Importar biblioteca"};
@@ -7,13 +9,48 @@ let engines = [];
 let setup = {};
 let episodes = [];
 let selected = null;
+let playbackRate = 1;
 let metricTimer;
 let jobTimer;
+let draftTimer;
+let draftEdited = false;
+let pendingState = {};
+let savingState = false;
+const positions = new Map();
+let loadedEpisode = null;
+let lastPositionSave = 0;
+
+function readTheme() {
+  try {
+    const stored = localStorage.getItem("ninecast-theme");
+    if (stored === "light" || stored === "dark") return stored;
+  } catch { /* O WebView pode bloquear armazenamento local. */ }
+  try {
+    if (document.cookie.split("; ").includes("ninecast-theme=light")) return "light";
+  } catch { /* Alguns contextos do WebView também bloqueiam cookies. */ }
+  return "dark";
+}
+
+function applyTheme(theme) {
+  const light = theme === "light";
+  document.documentElement.dataset.theme = theme;
+  $("theme-toggle").setAttribute("aria-pressed", String(light));
+  $("theme-name").textContent = light ? "Pérola & Espuma" : "Mar Profundo";
+}
+
+applyTheme(readTheme());
+$("theme-toggle").addEventListener("click", () => {
+  const theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  applyTheme(theme);
+  try { localStorage.setItem("ninecast-theme", theme); } catch { /* A escolha vale nesta janela. */ }
+  // A porta local do desktop pode mudar entre aberturas. A preferência no cookie acompanha o host.
+  try { document.cookie = `ninecast-theme=${theme}; Path=/; Max-Age=31536000; SameSite=Strict`; } catch { /* Preferência local. */ }
+});
 
 function notify(message, error = false) {
   $("notice").textContent = message;
-  $("notice").dataset.error = String(error);
-  $("notice").hidden = !message;
+  $("notice-banner").dataset.error = String(error);
+  $("notice-banner").hidden = !message;
 }
 
 async function api(path, options = {}) {
@@ -36,18 +73,28 @@ async function act(operation) {
 }
 
 function show(section) {
-  for (const [id, button] of [["studio", "show-editor"], ["library", "show-library"]]) {
+  if (section !== "voices") stopPreview();
+  for (const [id, button] of [["studio", "show-editor"], ["voices", "show-voices"], ["library", "show-library"]]) {
     $(id).hidden = id !== section;
     if (id === section) $(button).setAttribute("aria-current", "page");
     else $(button).removeAttribute("aria-current");
   }
+  document.querySelector(`#${section} h1`).focus({preventScroll: true});
+  window.scrollTo(0, 0);
 }
 
 function updateGenerate() {
   const engine = engines.find((option) => option.id === $("engine").value);
-  $("generate").disabled = !engine?.available || !$("voice").value || !$("script").value.trim()
-      || $("script").value.length > (setup.max_text_chars || 50000)
-      || (setup.desktop && !setup.installed) || (engine.requires_cpml && !$("license").checked);
+  const max = setup.max_text_chars || 50000;
+  let reason = "";
+  if (!engine?.available) reason = "Motor de voz indisponível.";
+  else if (setup.desktop && !setup.installed) reason = "Baixe os modelos de voz para gerar o episódio.";
+  else if (!$("voice").value) reason = "Selecione uma voz cadastrada.";
+  else if (!$("script").value.trim()) reason = "Escreva ou importe o texto do episódio.";
+  else if ($("script").value.length > max) reason = `Reduza o roteiro para até ${max.toLocaleString("pt-BR")} caracteres.`;
+  else if (engine.requires_cpml && !$("license").checked) reason = "Confirme a licença do XTTS-v2.";
+  $("generate").disabled = Boolean(reason);
+  if ($("generate-hint").textContent !== reason) $("generate-hint").textContent = reason;
 }
 
 async function loadVoices(preferred = $("voice").value) {
@@ -58,18 +105,125 @@ async function loadVoices(preferred = $("voice").value) {
   $("voice").replaceChildren(...voices.map((name) => new Option(name, name)));
   if (!voices.length) $("voice").add(new Option("Nenhuma voz cadastrada", ""));
   if (voices.includes(preferred)) $("voice").value = preferred;
+  renderVoices(voices);
   updateGenerate();
+}
+
+function stopPreview() {
+  if (previewName === null) return;
+  previewName = null;
+  referenceAudio.pause();
+  referenceAudio.removeAttribute("src");
+  referenceAudio.load();
+  $("voice-preview").hidden = true;
+}
+
+async function playReference(name) {
+  if (previewName !== name) {
+    stopPreview();
+    previewName = name;
+    referenceAudio.src = `/api/tts/engines/qwen3_06b/voices/${encodeURIComponent(name)}/reference`;
+    $("preview-name").textContent = `Referência de ${name}`;
+    $("voice-preview").hidden = false;
+  }
+  try {
+    await referenceAudio.play();
+  } catch (error) {
+    if (previewName === name && error.name !== "AbortError") {
+      stopPreview();
+      notify("Não foi possível reproduzir a referência desta voz.", true);
+    }
+  }
+}
+
+function renderVoices(voices) {
+  if (!voices.includes(previewName)) stopPreview();
+  const engine = $("engine").value;
+  $("studio-voice-empty").hidden = voices.length > 0;
+  $("empty-voices").hidden = voices.length > 0;
+  $("voice-list").replaceChildren(...voices.map((name) => {
+    const row = document.createElement("li");
+    row.className = "voice-record";
+    const label = document.createElement("strong");
+    label.textContent = name;
+    const use = document.createElement("button");
+    use.type = "button";
+    use.className = "secondary";
+    use.textContent = "Usar no episódio";
+    use.setAttribute("aria-label", `Usar ${name} no episódio`);
+    use.addEventListener("click", () => {
+      $("voice").value = name;
+      updateGenerate();
+      show("studio");
+    });
+    const actions = document.createElement("div");
+    actions.className = "actions";
+    actions.append(use);
+    if (engine === "qwen3_06b") {
+      const preview = document.createElement("button");
+      preview.type = "button";
+      preview.className = "secondary";
+      preview.textContent = "Ouvir referência";
+      preview.setAttribute("aria-label", `Ouvir referência de ${name}`);
+      preview.setAttribute("aria-controls", "voice-preview");
+      preview.addEventListener("click", () => playReference(name));
+      actions.append(preview);
+    }
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "danger";
+    remove.textContent = "Excluir";
+    remove.setAttribute("aria-label", `Excluir voz ${name}`);
+    remove.addEventListener("click", () => {
+      const dialog = $("delete-voice-dialog");
+      dialog.dataset.engine = engine;
+      $("delete-voice-name").textContent = name;
+      dialog.returnValue = "";
+      dialog.showModal();
+    });
+    actions.append(remove);
+    row.append(label, actions);
+    return row;
+  }));
+}
+
+function renderSamples() {
+  const files = Array.from($("samples").files);
+  const reference = engines.find((engine) => engine.id === $("engine").value)?.requires_transcript;
+  const limit = reference ? 3 : 5;
+  $("samples").setCustomValidity(files.length > limit ? `Selecione até ${limit} amostras de áudio.` : "");
+  $("sample-list").hidden = files.length === 0;
+  $("sample-list").replaceChildren(...files.map((file, index) => {
+    const item = document.createElement("li");
+    item.textContent = file.name;
+    if (reference && index === 0) {
+      const label = document.createElement("strong");
+      label.textContent = "Referência principal";
+      item.append(label);
+    }
+    return item;
+  }));
 }
 
 async function changeEngine() {
   const engine = engines.find((option) => option.id === $("engine").value);
   if (!engine) return;
-  $("engine-info").textContent = `${engine.perfil} · ${engine.ram_estimada}`;
+  const single = engines.length <= 1;
+  const preferred = $("voice").value;
+  $("voice").replaceChildren();
+  renderVoices([]);
+  $("voice-engine").value = engine.id;
+  $("engine-info").classList.toggle("engine-badge", single);
+  $("engine-info").textContent = single ? `${engine.label} · Offline` : `${engine.perfil} · ${engine.ram_estimada}`;
   $("license-field").hidden = !engine.requires_cpml;
+  $("voice-license-field").hidden = !engine.requires_cpml;
   $("transcript-field").hidden = !engine.requires_transcript;
-  $("samples-label").textContent = `Amostras WAV · até ${engine.requires_transcript ? 3 : 5}`;
-  await loadVoices();
+  const limit = engine.requires_transcript ? 3 : 5;
+  $("samples-label").textContent = `Amostras de áudio (WAV, MP3, M4A, OGG, OPUS) · até ${limit}`;
+  $("empty-voices-help").textContent = `Comece com 1 a ${limit} amostras de voz limpas.`;
+  renderSamples();
   changeText();
+  await loadVoices(preferred);
 }
 
 function changeText() {
@@ -96,6 +250,78 @@ function changeText() {
   }, 250);
 }
 
+async function saveState() {
+  if (savingState || !Object.keys(pendingState).length) return;
+  const patch = pendingState;
+  pendingState = {};
+  savingState = true;
+  try {
+    const options = json("PUT", patch);
+    options.keepalive = new Blob([options.body]).size < 60000;
+    await api("/state", options);
+  } catch (error) {
+    // Uma edição mais recente tem prioridade ao repetir uma gravação.
+    pendingState = {...patch, ...pendingState, positions: {...patch.positions, ...pendingState.positions}};
+    notify(`Não foi possível salvar a continuidade. ${error.message}`, true);
+    return;
+  } finally {
+    savingState = false;
+  }
+  await saveState();
+}
+
+function queueDraft() {
+  draftEdited = true;
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(flushDraft, 800);
+}
+
+function flushDraft() {
+  if (draftTimer === undefined) return;
+  clearTimeout(draftTimer);
+  draftTimer = undefined;
+  const text = $("script").value;
+  const limit = setup.max_text_chars || 50000;
+  if (Array.from(text).length > limit) {
+    notify(`O rascunho ultrapassa ${limit.toLocaleString("pt-BR")} caracteres. Reduza o texto para salvar as alterações.`, true);
+    return;
+  }
+  pendingState.draft = {title: $("title").value, text};
+  saveState();
+}
+
+function editScript() {
+  changeText();
+  queueDraft();
+}
+
+async function restoreState() {
+  const state = await api("/state");
+  for (const [name, seconds] of Object.entries(state.positions)) positions.set(name, seconds);
+  if (!draftEdited && !$("title").value && !$("script").value) {
+    $("title").value = state.draft.title;
+    $("script").value = state.draft.text;
+    changeText();
+  }
+}
+
+function recordPosition() {
+  if (!loadedEpisode || loadedEpisode !== selected || audio.seeking || !Number.isFinite(audio.duration)) return;
+  const seconds = audio.ended || audio.currentTime >= audio.duration ? 0 : audio.currentTime;
+  if ((positions.get(selected) || 0) === seconds) return;
+  if (seconds) positions.set(selected, seconds);
+  else positions.delete(selected);
+  (pendingState.positions ??= {})[selected] = seconds || null;
+  lastPositionSave = performance.now();
+  saveState();
+}
+
+function flushContinuity() {
+  flushDraft();
+  recordPosition();
+  saveState();
+}
+
 async function setupStatus() {
   setup = await api("/setup");
   $("setup").hidden = !setup.engine_available || setup.installed;
@@ -105,15 +331,15 @@ async function setupStatus() {
 
 function jobItem(job) {
   const item = document.createElement("li");
+  item.dataset.jobId = job.id;
   const name = document.createElement("strong");
   name.textContent = captions[job.kind] || "Tarefa";
   const message = document.createElement("p");
-  message.textContent = job.error || job.message;
+  message.setAttribute("aria-live", "polite");
   item.append(name, message);
   if (!terminal.has(job.status)) {
     const progress = document.createElement("progress");
     progress.setAttribute("aria-label", captions[job.kind] || "Progresso");
-    if (job.total) { progress.max = job.total; progress.value = job.current; }
     const cancel = document.createElement("button");
     cancel.type = "button";
     cancel.className = "secondary";
@@ -129,13 +355,36 @@ function jobItem(job) {
   return item;
 }
 
+function updateJobItem(item, job) {
+  const message = item.querySelector("p");
+  const text = job.error || job.message;
+  if (message.textContent !== text) message.textContent = text;
+  const progress = item.querySelector("progress");
+  if (terminal.has(job.status)) {
+    progress?.remove();
+    item.querySelector("button")?.remove();
+  } else if (job.total > 0) {
+    if (progress.max !== job.total) progress.max = job.total;
+    if (!progress.hasAttribute("value") || progress.value !== job.current) progress.value = job.current;
+  } else progress.removeAttribute("value");
+}
+
 function renderJobs() {
-  const focusedJob = document.activeElement?.dataset.job;
-  const all = [...tracked.values()].reverse();
+  const priority = {running: 0, queued: 1};
+  const all = [...tracked.values()].reverse().sort((a, b) => (priority[a.status] ?? 2) - (priority[b.status] ?? 2));
   const visible = all.filter((job, index) => index < 6 || !terminal.has(job.status));
+  const list = $("job-list");
+  const focused = list.contains(document.activeElement) ? document.activeElement : null;
+  const items = new Map([...list.children].map((item) => [item.dataset.jobId, item]));
+  visible.forEach((job, index) => {
+    const item = items.get(job.id) || jobItem(job);
+    items.delete(job.id);
+    if (list.children[index] !== item) list.insertBefore(item, list.children[index] || null);
+    updateJobItem(item, job);
+  });
+  for (const item of items.values()) item.remove();
   $("jobs").hidden = !visible.length;
-  $("job-list").replaceChildren(...visible.map(jobItem));
-  if (focusedJob) $("job-list").querySelector(`[data-job="${focusedJob}"]`)?.focus({preventScroll: true});
+  if (focused?.isConnected && document.activeElement !== focused) focused.focus({preventScroll: true});
   $("install-models").disabled = all.some((job) => job.kind === "models" && !terminal.has(job.status));
 }
 
@@ -144,13 +393,30 @@ async function handleResult(job, previous) {
   if (job.status !== "succeeded") return;
   const result = job.result;
   if (job.kind === "episode") {
-    notify("Episódio pronto na biblioteca.");
     await refreshEpisodes();
-    if (!$("library").hidden) selectEpisode(result.filename);
+    notify("Episódio pronto na biblioteca.");
+    if ($("library").hidden) {
+      const listen = document.createElement("button");
+      listen.type = "button";
+      listen.className = "secondary";
+      listen.textContent = "Ouvir agora";
+      listen.addEventListener("click", () => {
+        show("library");
+        selectEpisode(result.filename);
+        notify("");
+        if (selected) $("episode-title").focus();
+      });
+      $("notice").append(" ", listen);
+    } else selectEpisode(result.filename);
   } else if (job.kind === "voice") {
-    $("voice-upload").reset();
-    $("voice-form").open = false;
-    await loadVoices(result.name);
+    if (!previous.source) {
+      await loadVoices();
+    } else if (previous.source === $("engine").value) {
+      $("voice-upload").reset();
+      $("voice-license").checked = $("license").checked;
+      renderSamples();
+      await loadVoices(result.name);
+    }
     notify("Voz cadastrada.");
   } else if (job.kind === "transcribe") {
     $("transcript").value = result.text;
@@ -158,14 +424,14 @@ async function handleResult(job, previous) {
   } else if (job.kind === "script") {
     if ($("script").value === previous.source) {
       $("script").value = result.script;
-      changeText();
+      editScript();
       notify(result.truncated ? "Roteiro preparado. Parte do texto atingiu o limite do modelo." : "Roteiro preparado para revisar.");
     } else {
       const apply = document.createElement("button");
       apply.type = "button";
       apply.className = "secondary";
       apply.textContent = "Aplicar roteiro preparado";
-      apply.addEventListener("click", () => { $("script").value = result.script; changeText(); notify("Roteiro aplicado."); });
+      apply.addEventListener("click", () => { $("script").value = result.script; editScript(); notify("Roteiro aplicado."); });
       notify("Você editou o texto durante a preparação. Confira se deseja aplicar o resultado.");
       $("notice").append(" ", apply);
     }
@@ -206,18 +472,56 @@ async function startJob(path, options, source) {
   schedulePoll();
 }
 
+async function restoreJobs() {
+  for (const job of await api("/jobs")) {
+    if (!tracked.has(job.id)) tracked.set(job.id, job);
+  }
+  renderJobs();
+  schedulePoll();
+}
+
 function renderEpisodes() {
   $("empty-library").hidden = episodes.length > 0;
-  $("episode-list").replaceChildren(...episodes.map((episode) => {
+  $("search-field").hidden = episodes.length === 0;
+  $("library-count").hidden = episodes.length === 0;
+  $("library-count").textContent = episodes.length;
+  $("player-empty").hidden = episodes.length === 0 || Boolean(selected);
+  const normalize = (name) => name.normalize("NFD").replace(/\p{M}/gu, "").toLocaleLowerCase("pt-BR");
+  const title = (filename) => filename.replace(/\.mp3$/i, "");
+  const query = normalize($("search-episodes").value.trim());
+  const matched = episodes.filter(({filename}) => normalize(title(filename)).includes(query));
+  $("empty-search").hidden = episodes.length === 0 || matched.length > 0;
+  const visible = episodes.filter((episode) => episode.filename === selected || matched.includes(episode));
+  $("episode-list").replaceChildren(...visible.map((episode) => {
     const item = document.createElement("li");
     const button = document.createElement("button");
     button.type = "button";
-    button.textContent = episode.filename.replace(/\.mp3$/i, "");
     button.setAttribute("aria-pressed", String(selected === episode.filename));
-    const details = document.createElement("span");
-    details.textContent = `${episode.duration} · ${episode.created_at}`;
-    button.append(details);
-    button.addEventListener("click", () => selectEpisode(episode.filename));
+    const name = document.createElement("span");
+    name.className = "episode-name";
+    if (selected === episode.filename) {
+      const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      icon.classList.add("icon");
+      icon.setAttribute("aria-hidden", "true");
+      const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+      use.setAttribute("href", "#i-wave");
+      icon.append(use);
+      name.append(icon);
+    }
+    const label = document.createElement("span");
+    label.textContent = title(episode.filename);
+    name.append(label);
+    const duration = document.createElement("span");
+    duration.className = "duration";
+    duration.textContent = episode.duration;
+    const date = document.createElement("span");
+    date.className = "episode-date";
+    date.textContent = episode.created_at;
+    button.append(name, duration, date);
+    button.addEventListener("click", () => {
+      selectEpisode(episode.filename);
+      $("episode-title").focus();
+    });
     item.append(button);
     return item;
   }));
@@ -225,9 +529,13 @@ function renderEpisodes() {
 
 function selectEpisode(filename) {
   const episode = episodes.find((entry) => entry.filename === filename);
+  if (!episode || selected !== filename) {
+    recordPosition();
+    loadedEpisode = null;
+  }
   if (!episode) { selected = null; audio.removeAttribute("src"); audio.load(); $("player-panel").hidden = true; renderEpisodes(); return; }
   const url = `/api/episodes/${encodeURIComponent(filename)}/audio`;
-  if (selected !== filename) { audio.src = url; audio.playbackRate = Number($("speed").value); }
+  if (selected !== filename) { audio.src = url; audio.playbackRate = playbackRate; }
   selected = filename;
   $("episode-title").textContent = filename.replace(/\.mp3$/i, "");
   $("episode-info").textContent = `${episode.duration} · ${episode.size_mb.toLocaleString("pt-BR")} MB`;
@@ -247,12 +555,28 @@ function seek(offset) {
 }
 
 $("show-editor").addEventListener("click", () => show("studio"));
+$("show-voices").addEventListener("click", () => show("voices"));
+$("manage-voices").addEventListener("click", () => show("voices"));
+$("create-first").addEventListener("click", () => show("studio"));
 $("show-library").addEventListener("click", () => { show("library"); act(refreshEpisodes); });
+$("search-episodes").addEventListener("input", renderEpisodes);
+$("close-notice").addEventListener("click", () => notify(""));
 $("refresh-library").addEventListener("click", () => act(refreshEpisodes));
 $("engine").addEventListener("change", () => act(changeEngine));
+$("voice-engine").addEventListener("change", () => {
+  $("engine").value = $("voice-engine").value;
+  act(changeEngine);
+});
+$("samples").addEventListener("change", renderSamples);
 $("voice").addEventListener("change", updateGenerate);
-$("license").addEventListener("change", updateGenerate);
-$("script").addEventListener("input", changeText);
+for (const [source, target] of [["license", "voice-license"], ["voice-license", "license"]]) {
+  $(source).addEventListener("change", () => {
+    $(target).checked = $(source).checked;
+    updateGenerate();
+  });
+}
+$("script").addEventListener("input", editScript);
+$("title").addEventListener("input", queueDraft);
 $("pdf").addEventListener("change", (event) => act(async () => {
   const file = event.target.files[0];
   if (!file) return;
@@ -274,7 +598,7 @@ $("pdf").addEventListener("change", (event) => act(async () => {
     return;
   }
   $("script").value = result.text;
-  changeText();
+  editScript();
   notify("Texto extraído. Revise o roteiro antes de gerar.");
 }));
 $("voice-upload").addEventListener("submit", (event) => { event.preventDefault(); act(async () => {
@@ -284,10 +608,11 @@ $("voice-upload").addEventListener("submit", (event) => { event.preventDefault()
   body.set("transcript", $("transcript").value);
   body.set("accept_license", String($("license").checked));
   for (const file of $("samples").files) body.append("files", file);
-  await startJob(`/tts/engines/${$("engine").value}/voices`, {method: "POST", body});
+  const engine = $("engine").value;
+  await startJob(`/tts/engines/${engine}/voices`, {method: "POST", body}, engine);
 }); });
 $("transcribe").addEventListener("click", () => act(async () => {
-  if (!$("samples").files.length || !$("authorized").checked) throw new Error("Selecione um WAV e confirme a autorização de uso da voz.");
+  if (!$("samples").files.length || !$("authorized").checked) throw new Error("Selecione uma amostra de áudio e confirme a autorização de uso da voz.");
   const body = new FormData();
   body.set("file", $("samples").files[0]);
   body.set("authorized", "true");
@@ -303,10 +628,46 @@ $("prepare-script").addEventListener("click", () => act(() => startJob("/scripts
 }), $("script").value)));
 $("import-library").addEventListener("submit", (event) => { event.preventDefault(); act(async () => {
   await startJob("/library/import", json("POST", {source: $("source").value}));
-  show("studio");
 }); });
-$("speed").addEventListener("change", () => { audio.playbackRate = Number($("speed").value); });
+for (const button of $("speed").querySelectorAll("button")) {
+  button.addEventListener("click", () => {
+    const rate = Number(button.dataset.rate);
+    audio.defaultPlaybackRate = rate;
+    audio.playbackRate = rate;
+  });
+}
+audio.addEventListener("ratechange", () => {
+  playbackRate = audio.playbackRate;
+  for (const button of $("speed").querySelectorAll("button")) {
+    button.setAttribute("aria-pressed", String(Number(button.dataset.rate) === playbackRate));
+  }
+});
+audio.addEventListener("loadedmetadata", () => {
+  if (!selected || audio.currentSrc !== audio.src) return;
+  loadedEpisode = selected;
+  lastPositionSave = performance.now();
+  const seconds = positions.get(selected);
+  if (seconds > 0 && seconds < audio.duration) audio.currentTime = seconds;
+});
+audio.addEventListener("timeupdate", () => {
+  if (performance.now() - lastPositionSave >= 4000) recordPosition();
+});
+for (const event of ["pause", "ended", "seeked"]) audio.addEventListener(event, recordPosition);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") flushContinuity();
+});
+window.addEventListener("pagehide", flushContinuity);
 $("back").addEventListener("click", () => seek(-15));
+$("delete-voice-dialog").addEventListener("close", () => act(async () => {
+  const dialog = $("delete-voice-dialog");
+  if (dialog.returnValue !== "delete") return;
+  const engine = dialog.dataset.engine;
+  const name = $("delete-voice-name").textContent;
+  if (engine === "qwen3_06b" && previewName === name) stopPreview();
+  await api(`/tts/engines/${engine}/voices/${encodeURIComponent(name)}`, {method: "DELETE"});
+  await loadVoices();
+  notify("Voz excluída.");
+}));
 $("forward").addEventListener("click", () => seek(15));
 $("delete").addEventListener("click", () => {
   $("delete-name").textContent = selected;
@@ -318,6 +679,7 @@ $("delete-dialog").addEventListener("close", () => act(async () => {
   const filename = selected;
   selectEpisode(null);
   await api(`/episodes/${encodeURIComponent(filename)}`, {method: "DELETE"});
+  positions.delete(filename);
   await refreshEpisodes();
   notify("Episódio excluído.");
 }));
@@ -328,7 +690,11 @@ act(async () => {
   $("connection").dataset.ready = "true";
   const catalog = await api("/tts/engines");
   engines = catalog.engines;
-  $("engine").replaceChildren(...engines.map((engine) => new Option(engine.label, engine.id)));
+  for (const id of ["engine", "voice-engine"]) {
+    $(id).replaceChildren(...engines.map((engine) => new Option(engine.label, engine.id)));
+  }
+  $("engine-field").hidden = engines.length <= 1;
+  $("voice-engine-field").hidden = engines.length <= 1;
   $("engine").value = catalog.default_engine;
-  await Promise.all([setupStatus(), changeEngine(), refreshEpisodes()]);
+  await Promise.all([setupStatus(), changeEngine(), restoreJobs(), restoreState().finally(refreshEpisodes)]);
 });
