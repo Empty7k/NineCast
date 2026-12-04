@@ -12,6 +12,7 @@ from threading import Lock, Thread
 from uuid import uuid4
 
 import config
+from services import library
 from services.process_tree import ProcessTree
 
 
@@ -129,8 +130,13 @@ class JobQueue:
                 with self._lock:
                     if job.status != "cancelled":
                         if job.kind == "episode":
-                            filename = f"{result.pop('slug')}-{job.id}.mp3"
-                            os.replace(Path(work) / "episode.mp3", config.PODCASTS_DIR / filename)
+                            title = result.pop("title", None)
+                            slug = result.pop("slug", None)
+                            filename = library.publish_episode(
+                                Path(work) / "episode.mp3",
+                                title if title is not None else slug,
+                                config.PODCASTS_DIR,
+                            )
                             result["filename"] = filename
                         job.result = result
                         job.status = "succeeded"

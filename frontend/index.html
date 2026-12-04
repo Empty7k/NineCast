@@ -40,18 +40,15 @@
     </div>
   </header>
   <main>
+    <div id="notice-banner" class="notice" hidden>
+      <div id="notice" role="status"></div>
+      <button id="close-notice" class="text-button dismiss" type="button" aria-label="Fechar notificação">×</button>
+    </div>
     <div class="global-panels">
-      <div id="notice-banner" class="notice" hidden>
-        <div id="notice" role="status"></div>
-        <button id="close-notice" class="text-button dismiss" type="button" aria-label="Fechar notificação">×</button>
-      </div>
       <section id="setup" class="panel setup" aria-labelledby="setup-heading" hidden>
         <span class="section-icon"><svg class="icon" aria-hidden="true"><use href="#i-shell"/></svg></span>
         <div><h2 id="setup-heading">Modelos de voz</h2><p id="setup-text"></p></div>
         <button type="button" class="primary" id="install-models">Baixar modelos</button>
-      </section>
-      <section id="jobs" class="panel tasks" aria-labelledby="jobs-heading" hidden>
-        <h2 id="jobs-heading">Tarefas</h2><ul id="job-list" class="job-list"></ul>
       </section>
     </div>
     <section id="studio" aria-labelledby="studio-heading">
@@ -161,6 +158,35 @@
       </div>
     </section>
   </main>
+  <section id="jobs" class="activity-dock" aria-labelledby="jobs-heading" hidden>
+    <div class="activity-dock-inner">
+      <div id="jobs-drawer" class="dock-drawer" hidden>
+        <div class="dock-drawer-head">
+          <h2 id="jobs-heading">Atividades</h2>
+          <div class="actions">
+            <button type="button" id="clear-finished" class="text-button" hidden>Limpar concluídas</button>
+            <button type="button" id="close-drawer" class="text-button dismiss" aria-label="Recolher atividades">×</button>
+          </div>
+        </div>
+        <ul id="job-list" class="job-list"></ul>
+      </div>
+      <div id="dock-bar" class="dock-bar">
+        <div class="dock-info">
+          <span id="dock-dot" class="dock-dot" aria-hidden="true"></span>
+          <div class="dock-text">
+            <strong id="dock-title"></strong>
+            <p id="dock-message" aria-live="polite"></p>
+          </div>
+        </div>
+        <progress id="dock-progress" class="dock-progress" aria-label="Progresso da atividade atual"></progress>
+        <div class="dock-actions">
+          <button type="button" id="dock-cancel" class="secondary" hidden>Cancelar</button>
+          <button type="button" id="dock-toggle" class="secondary" aria-expanded="false" aria-controls="jobs-drawer" hidden>Atividades</button>
+          <button type="button" id="dock-dismiss" class="text-button dismiss" aria-label="Fechar resumo de atividades" hidden>×</button>
+        </div>
+      </div>
+    </div>
+  </section>
   <dialog id="delete-dialog" aria-labelledby="delete-heading" aria-describedby="delete-name">
     <form method="dialog"><h2 id="delete-heading">Excluir episódio?</h2><p id="delete-name"></p><div class="actions"><button value="cancel" class="secondary" autofocus>Cancelar</button><button value="delete" class="danger">Excluir</button></div></form>
   </dialog>

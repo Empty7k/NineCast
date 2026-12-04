@@ -4,6 +4,8 @@ const referenceAudio = $("reference-audio");
 let previewName = null;
 const terminal = new Set(["succeeded", "failed", "cancelled"]);
 const tracked = new Map();
+const dismissedJobs = new Set();
+let dockPrimaryId = null;
 const captions = {episode: "Gerar episódio", voice: "Cadastrar voz", transcribe: "Transcrever amostra", script: "Preparar roteiro", ollama_models: "Buscar modelos do Ollama", models: "Baixar modelos", import: "Importar biblioteca"};
 let engines = [];
 let setup = {};
@@ -355,6 +357,13 @@ function jobItem(job) {
   return item;
 }
 
+function updateProgressBar(progress, job) {
+  if (job.total > 0) {
+    if (progress.max !== job.total) progress.max = job.total;
+    if (!progress.hasAttribute("value") || progress.value !== job.current) progress.value = job.current;
+  } else progress.removeAttribute("value");
+}
+
 function updateJobItem(item, job) {
   const message = item.querySelector("p");
   const text = job.error || job.message;
@@ -363,10 +372,23 @@ function updateJobItem(item, job) {
   if (terminal.has(job.status)) {
     progress?.remove();
     item.querySelector("button")?.remove();
-  } else if (job.total > 0) {
-    if (progress.max !== job.total) progress.max = job.total;
-    if (!progress.hasAttribute("value") || progress.value !== job.current) progress.value = job.current;
-  } else progress.removeAttribute("value");
+  } else updateProgressBar(progress, job);
+}
+
+function setDrawerOpen(open) {
+  $("jobs-drawer").hidden = !open;
+  $("dock-toggle").setAttribute("aria-expanded", String(open));
+}
+
+function clearFinishedJobs() {
+  for (const [id, job] of [...tracked.entries()]) {
+    if (terminal.has(job.status)) {
+      dismissedJobs.add(id);
+      tracked.delete(id);
+    }
+  }
+  if (!tracked.size) setDrawerOpen(false);
+  renderJobs();
 }
 
 function renderJobs() {
@@ -383,7 +405,41 @@ function renderJobs() {
     updateJobItem(item, job);
   });
   for (const item of items.values()) item.remove();
-  $("jobs").hidden = !visible.length;
+  const hasVisible = visible.length > 0;
+  $("jobs").hidden = !hasVisible;
+  document.body.classList.toggle("has-dock", hasVisible);
+  if (!hasVisible) {
+    dockPrimaryId = null;
+    setDrawerOpen(false);
+  } else {
+    const primary = visible[0];
+    const active = !terminal.has(primary.status);
+    const activeCount = visible.filter((job) => !terminal.has(job.status)).length;
+    const finishedCount = visible.length - activeCount;
+    dockPrimaryId = active ? primary.id : null;
+    const baseTitle = captions[primary.kind] || "Tarefa";
+    const titleText = activeCount > 1 ? `${baseTitle} · +${activeCount - 1} na fila` : baseTitle;
+    const messageText = primary.error || primary.message;
+    if ($("dock-title").textContent !== titleText) $("dock-title").textContent = titleText;
+    if ($("dock-message").textContent !== messageText) $("dock-message").textContent = messageText;
+    $("dock-bar").dataset.state = active ? "active" : "terminal";
+    $("dock-dot").dataset.state = active ? "active" : primary.status === "failed" ? "error" : primary.status === "cancelled" ? "cancelled" : "done";
+    const progress = $("dock-progress");
+    progress.hidden = !active;
+    if (active) {
+      progress.setAttribute("aria-label", baseTitle);
+      updateProgressBar(progress, primary);
+    }
+    $("dock-cancel").hidden = !active;
+    $("dock-dismiss").hidden = active;
+    $("clear-finished").hidden = finishedCount === 0;
+    const showToggle = visible.length > 1;
+    $("dock-toggle").hidden = !showToggle;
+    if (showToggle) {
+      const label = activeCount > 1 ? `Fila (${visible.length})` : `Histórico (${visible.length})`;
+      if ($("dock-toggle").textContent !== label) $("dock-toggle").textContent = label;
+    } else setDrawerOpen(false);
+  }
   if (focused?.isConnected && document.activeElement !== focused) focused.focus({preventScroll: true});
   $("install-models").disabled = all.some((job) => job.kind === "models" && !terminal.has(job.status));
 }
@@ -467,6 +523,7 @@ function schedulePoll() {
 
 async function startJob(path, options, source) {
   const job = await api(path, options);
+  dismissedJobs.delete(job.id);
   tracked.set(job.id, {...job, source});
   renderJobs();
   schedulePoll();
@@ -474,10 +531,14 @@ async function startJob(path, options, source) {
 
 async function restoreJobs() {
   for (const job of await api("/jobs")) {
-    if (!tracked.has(job.id)) tracked.set(job.id, job);
+    if (!tracked.has(job.id) && !dismissedJobs.has(job.id)) tracked.set(job.id, job);
   }
   renderJobs();
   schedulePoll();
+}
+
+function episodeTitle(episode) {
+  return episode.title || episode.filename.replace(/\.mp3$/i, "");
 }
 
 function renderEpisodes() {
@@ -487,9 +548,12 @@ function renderEpisodes() {
   $("library-count").textContent = episodes.length;
   $("player-empty").hidden = episodes.length === 0 || Boolean(selected);
   const normalize = (name) => name.normalize("NFD").replace(/\p{M}/gu, "").toLocaleLowerCase("pt-BR");
-  const title = (filename) => filename.replace(/\.mp3$/i, "");
   const query = normalize($("search-episodes").value.trim());
-  const matched = episodes.filter(({filename}) => normalize(title(filename)).includes(query));
+  const matched = episodes.filter((episode) => {
+    const byTitle = normalize(episodeTitle(episode)).includes(query);
+    const byFile = normalize(episode.filename.replace(/\.mp3$/i, "")).includes(query);
+    return byTitle || byFile;
+  });
   $("empty-search").hidden = episodes.length === 0 || matched.length > 0;
   const visible = episodes.filter((episode) => episode.filename === selected || matched.includes(episode));
   $("episode-list").replaceChildren(...visible.map((episode) => {
@@ -509,14 +573,14 @@ function renderEpisodes() {
       name.append(icon);
     }
     const label = document.createElement("span");
-    label.textContent = title(episode.filename);
+    label.textContent = episodeTitle(episode);
     name.append(label);
     const duration = document.createElement("span");
     duration.className = "duration";
     duration.textContent = episode.duration;
     const date = document.createElement("span");
     date.className = "episode-date";
-    date.textContent = episode.created_at;
+    date.textContent = episode.voice ? `${episode.voice} · ${episode.created_at}` : episode.created_at;
     button.append(name, duration, date);
     button.addEventListener("click", () => {
       selectEpisode(episode.filename);
@@ -537,8 +601,9 @@ function selectEpisode(filename) {
   const url = `/api/episodes/${encodeURIComponent(filename)}/audio`;
   if (selected !== filename) { audio.src = url; audio.playbackRate = playbackRate; }
   selected = filename;
-  $("episode-title").textContent = filename.replace(/\.mp3$/i, "");
-  $("episode-info").textContent = `${episode.duration} · ${episode.size_mb.toLocaleString("pt-BR")} MB`;
+  $("episode-title").textContent = episodeTitle(episode);
+  const details = [episode.voice, episode.duration, `${episode.size_mb.toLocaleString("pt-BR")} MB`].filter(Boolean);
+  $("episode-info").textContent = details.join(" · ");
   $("download").href = `${url}?download=true`;
   $("player-panel").hidden = false;
   renderEpisodes();
@@ -561,6 +626,16 @@ $("create-first").addEventListener("click", () => show("studio"));
 $("show-library").addEventListener("click", () => { show("library"); act(refreshEpisodes); });
 $("search-episodes").addEventListener("input", renderEpisodes);
 $("close-notice").addEventListener("click", () => notify(""));
+$("dock-cancel").addEventListener("click", () => act(async () => {
+  if (!dockPrimaryId) return;
+  const updated = await api(`/jobs/${dockPrimaryId}/cancel`, {method: "POST"});
+  tracked.set(updated.id, updated);
+  renderJobs();
+}));
+$("dock-toggle").addEventListener("click", () => setDrawerOpen($("jobs-drawer").hidden));
+$("close-drawer").addEventListener("click", () => setDrawerOpen(false));
+$("clear-finished").addEventListener("click", clearFinishedJobs);
+$("dock-dismiss").addEventListener("click", clearFinishedJobs);
 $("refresh-library").addEventListener("click", () => act(refreshEpisodes));
 $("engine").addEventListener("change", () => act(changeEngine));
 $("voice-engine").addEventListener("change", () => {
@@ -670,7 +745,8 @@ $("delete-voice-dialog").addEventListener("close", () => act(async () => {
 }));
 $("forward").addEventListener("click", () => seek(15));
 $("delete").addEventListener("click", () => {
-  $("delete-name").textContent = selected;
+  const episode = episodes.find((entry) => entry.filename === selected);
+  $("delete-name").textContent = episode ? episodeTitle(episode) : selected;
   $("delete-dialog").returnValue = "";
   $("delete-dialog").showModal();
 });

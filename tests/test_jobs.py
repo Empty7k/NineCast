@@ -51,9 +51,12 @@ class JobTests(unittest.TestCase):
     def test_success_publishes_one_file_after_the_worker_finishes(self):
         job = self.queue.submit("episode", {})
         result = self.wait_job(job, lambda state: state.status == "succeeded")
+        self.assertEqual(result.result["filename"], "teste.mp3")
         audio = self.podcasts / result.result["filename"]
         self.assertEqual(audio.read_bytes(), b"ID3 synthetic test")
         self.assertEqual(list(self.podcasts.glob("*.mp3")), [audio])
+        second = self.wait_job(self.queue.submit("episode", {}), lambda state: state.status == "succeeded")
+        self.assertEqual(second.result["filename"], "teste (2).mp3")
 
     def test_api_lists_recent_finished_and_all_active_jobs_as_snapshots(self):
         completed = [self.queue.submit("episode", {}) for _ in range(7)]

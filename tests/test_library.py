@@ -1,3 +1,5 @@
+from datetime import datetime
+import json
 import os
 import tempfile
 import unittest
@@ -53,6 +55,43 @@ class LibraryTests(unittest.TestCase):
         with mock.patch.object(library.shutil, "which", return_value="ffprobe"), \
              mock.patch.object(library.subprocess, "run", side_effect=OSError("falha")):
             self.assertEqual(library._formatted_duration(Path("episodio.mp3")), "--:--")
+
+    def test_clean_episode_filenames_and_duplicate_numbering(self):
+        fixed = datetime(2026, 12, 4, 11, 5)
+        self.assertEqual(library.sanitize_episode_filename("Introdução a bancos: parte 1/2", now=fixed),
+                         "Introdução a bancos parte 1 2")
+        self.assertEqual(library.sanitize_episode_filename("", now=fixed), "Episódio 04-12-2026 11h05")
+        self.assertEqual(library.sanitize_episode_filename("CON", now=fixed), "Episódio 04-12-2026 11h05")
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            first_src = root / "src1.mp3"
+            second_src = root / "src2.mp3"
+            first_src.write_bytes(b"ep1")
+            second_src.write_bytes(b"ep2")
+            first = library.publish_episode(first_src, "Álgebra & Café", root / "out")
+            second = library.publish_episode(second_src, "Álgebra & Café", root / "out")
+            self.assertEqual(first, "Álgebra & Café.mp3")
+            self.assertEqual(second, "Álgebra & Café (2).mp3")
+            self.assertEqual((root / "out" / first).read_bytes(), b"ep1")
+            self.assertEqual((root / "out" / second).read_bytes(), b"ep2")
+
+    def test_display_title_uses_id3_and_hides_legacy_uuid_codes(self):
+        self.assertEqual(library.display_title("introducao-0123456789abcdef0123456789abcdef.mp3", "Introdução"),
+                         "Introdução")
+        self.assertEqual(library.display_title("Introdução (2).mp3", "Introdução"), "Introdução (2)")
+        self.assertEqual(library.display_title("banco-de-dados-0123456789abcdef0123456789abcdef.mp3", "Podcast"),
+                         "Banco de dados")
+        self.assertEqual(library.display_title("podcast-0123456789.mp3", ""), "Episódio")
+
+    def test_probe_metadata_parses_json_and_falls_back_safely(self):
+        payload = json.dumps({"format": {"duration": "93.2", "tags": {"TITLE": "Resumo", "artist": "Marina"}}})
+        with mock.patch.object(library.shutil, "which", return_value="ffprobe"), \
+             mock.patch.object(library.subprocess, "run", return_value=mock.Mock(stdout=payload)):
+            self.assertEqual(library._probe_metadata(Path("ep.mp3")),
+                             {"duration": "01:33", "title": "Resumo", "voice": "Marina"})
+        with mock.patch.object(library.shutil, "which", return_value=None):
+            self.assertEqual(library._probe_metadata(Path("ep.mp3")),
+                             {"duration": "--:--", "title": "", "voice": ""})
 
 
 if __name__ == "__main__":

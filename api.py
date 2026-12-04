@@ -43,6 +43,8 @@ class TtsCatalog(BaseModel):
 
 class Episode(BaseModel):
     filename: str
+    title: str
+    voice: str = ""
     size_mb: float
     created_at: str
     duration: str

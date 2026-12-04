@@ -50,7 +50,9 @@ class ApiTests(unittest.TestCase):
     def test_lists_existing_episodes_without_absolute_paths(self):
         with tempfile.TemporaryDirectory() as directory, \
              patch.object(config, "PODCASTS_DIR", Path(directory)), \
-             patch.object(library, "_formatted_duration", return_value="01:23"):
+             patch.object(library, "_probe_metadata", return_value={
+                 "duration": "01:23", "title": "Episódio de Teste", "voice": "Clara",
+             }):
             self.assertEqual(self.client.get("/api/episodes").json(), [])
             (config.PODCASTS_DIR / "episódio.mp3").write_bytes(b"ID3 test")
             (config.PODCASTS_DIR / "notas.txt").touch()
@@ -58,8 +60,10 @@ class ApiTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         episode, = response.json()
-        self.assertEqual(set(episode), {"filename", "size_mb", "created_at", "duration"})
+        self.assertEqual(set(episode), {"filename", "title", "voice", "size_mb", "created_at", "duration"})
         self.assertEqual(episode["filename"], "episódio.mp3")
+        self.assertEqual(episode["title"], "Episódio de Teste")
+        self.assertEqual(episode["voice"], "Clara")
         self.assertEqual(episode["duration"], "01:23")
 
     def test_extracts_text_from_an_actual_pdf(self):

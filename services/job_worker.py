@@ -47,14 +47,17 @@ def run_job(job, progress):
             voice.get_or_create_voice_latents(job["name"], paths)
             return {"name": job["name"]}
     if kind == "episode":
+        from services import library
+
         if job["name"] not in voice_service.list_available_voices():
             raise ValueError("Cadastre e selecione uma voz do motor escolhido.")
+        title = (job["title"] or "").strip() or library.default_episode_title()
         result = audio.generate_podcast(
             job["text"], job["name"], Path(job["work"]) / "episode.mp3", progress,
-            episode_title=job["title"] or "Podcast", engine=job["engine"],
+            episode_title=title, engine=job["engine"],
         )
         del result["output_path"]
-        result["slug"] = audio._sanitize_episode_title(job["title"] or "podcast")
+        result["title"] = title
         return result
     raise ValueError("Tipo de tarefa desconhecido.")
 
