@@ -8,53 +8,64 @@ import subprocess
 import tempfile
 from collections.abc import Sequence
 from pathlib import Path
+from threading import Lock
 from typing import Callable
 
-import soundfile as sf
-
 import config
-from services import voice
+from services.voice_profiles import is_link, validate_name, voices_dir
 
-_INSTALL_HINT = "Execute ./ninecast.sh --install-qwen-tts para instalar o Qwen3-TTS."
+INSTALL_COMMAND = (
+    r".\ninecast.ps1 -InstallQwenTts" if os.name == "nt" else "./ninecast.sh --install-qwen-tts"
+)
+_INSTALL_HINT = f"Execute `{INSTALL_COMMAND}` para instalar o Qwen3-TTS."
 _DEFAULT_MODEL = "Qwen/Qwen3-TTS-12Hz-0.6B-Base"
 _EXTRA_NAMES = ("extra_01.wav", "extra_02.wav")
+_delete_lock = Lock()
 
 
 def _python() -> Path:
-    return config.BASE_DIR / config.QWEN_TTS_VENV_DIR / "bin/python"
+    if config.QWEN_PYTHON:
+        return Path(config.QWEN_PYTHON)
+    executable = "Scripts/python.exe" if os.name == "nt" else "bin/python"
+    return config.BASE_DIR / config.QWEN_TTS_VENV_DIR / executable
 
 
 def is_available() -> bool:
     """Verifica a instalação do pacote sem importar ou carregar o modelo."""
     python = _python()
-    return python.is_file() and os.access(python, os.X_OK) and any(
-        (python.parent.parent / "lib").glob("python*/site-packages/qwen_tts/__init__.py")
-    )
+    if not python.is_file() or not os.access(python, os.X_OK):
+        return False
+    if config.QWEN_PYTHON and os.name == "nt" and python.parent.name.lower() != "scripts":
+        environment = python.parent
+    else:
+        environment = python.parent.parent
+    if os.name == "nt":
+        return (environment / "Lib/site-packages/qwen_tts/__init__.py").is_file()
+    return any((environment / "lib").glob("python*/site-packages/qwen_tts/__init__.py"))
 
 
 def _profiles_dir() -> Path:
-    root = config.VOICES_DIR / "qwen"
-    if root.is_symlink():
+    root = voices_dir() / "qwen"
+    if is_link(root):
         raise ValueError("O diretório de vozes Qwen não pode ser um link simbólico.")
     return root
 
 
 def _profile_path(name: str) -> Path:
-    if (not isinstance(name, str) or not name or name != name.strip()
-            or name.startswith(".") or any(c in name for c in "/\\")
-            or any(ord(c) < 32 for c in name) or len(name.encode("utf-8")) > 255):
-        raise ValueError("Informe um nome de voz válido, sem caminhos ou barras.")
+    validate_name(name)
     return _profiles_dir() / name
 
 
 def _read_profile(path: Path) -> dict | None:
-    if path.is_symlink() or not path.is_dir() or not all(
-        (path / filename).is_file() and not (path / filename).is_symlink()
+    if is_link(path) or not path.is_dir() or not all(
+        (path / filename).is_file() and not is_link(path / filename)
         for filename in ("reference.wav", "profile.json")
     ):
         return None
     try:
         metadata = json.loads((path / "profile.json").read_text(encoding="utf-8"))
+    except PermissionError:
+        raise
     except (OSError, ValueError):
         return None
     if not isinstance(metadata, dict):
@@ -62,13 +73,44 @@ def _read_profile(path: Path) -> dict | None:
     extras = metadata.get("extra_references", [])
     if not isinstance(extras, list) or extras != list(_EXTRA_NAMES[:len(extras)]):
         return None
-    if any(not (path / name).is_file() or (path / name).is_symlink() for name in extras):
+    if any(not (path / name).is_file() or is_link(path / name) for name in extras):
         return None
     return metadata
 
 
 def _has_profile(path: Path) -> bool:
-    return _read_profile(path) is not None
+    try:
+        return _read_profile(path) is not None
+    except PermissionError:
+        return False
+
+
+def reference_file(name: str) -> Path:
+    path = _profile_path(name)
+    if _read_profile(path) is None:
+        raise FileNotFoundError("Referência de voz não encontrada.")
+    return path / "reference.wav"
+
+
+def delete_voice(name: str):
+    with _delete_lock:
+        profile = reference_file(name).parent
+        files = list(profile.iterdir())
+        if any(is_link(file) or not file.is_file() for file in files):
+            raise ValueError("Perfil de voz inválido.")
+        # Guarde os arquivos até que todos possam ser removidos, inclusive no Windows.
+        with tempfile.TemporaryDirectory(dir=profile.parent, prefix=".excluir-") as temporary:
+            moved = []
+            try:
+                for file in files:
+                    staged = Path(temporary) / file.name
+                    file.rename(staged)
+                    moved.append((staged, file))
+                profile.rmdir()
+            except OSError:
+                for staged, file in reversed(moved):
+                    staged.rename(file)
+                raise
 
 
 def list_available_voices() -> list[str]:
@@ -90,6 +132,8 @@ def _wav_source(reference_wav: Path) -> Path:
 def register_voice(voice_name: str, reference_wavs: Path | Sequence[Path],
                    ref_text: str | None = None) -> str:
     """Publica as referências e a transcrição do primeiro WAV."""
+    from services import voice
+
     path = _profile_path(voice_name)
     if ref_text is not None and not isinstance(ref_text, str):
         raise ValueError("A transcrição deve ser um texto.")
@@ -124,8 +168,12 @@ def register_voice(voice_name: str, reference_wavs: Path | Sequence[Path],
 
 
 def _model_source() -> str:
+    from services.model_setup import installed_model
+
     model = config.QWEN_TTS_MODEL
     if model == _DEFAULT_MODEL:
+        if local := installed_model("qwen3-tts"):
+            return str(local)
         cached = config.DATA_DIR / "benchmarks/tts-cloning-v05/cache/qwen"
         if all((cached / filename).is_file() for filename in (
             "config.json", "model.safetensors", "speech_tokenizer/model.safetensors",
@@ -135,6 +183,8 @@ def _model_source() -> str:
 
 
 def _run_worker(job: dict, on_event: Callable[[dict], None]) -> None:
+    from services import voice
+
     transcribing = job["action"] == "transcribe"
     engine = "Whisper" if transcribing else "Qwen3-TTS"
     command = [str(_python()), "-I", "-u", str(Path(__file__).with_name("qwen_tts_worker.py"))]
@@ -188,6 +238,8 @@ def _run_worker(job: dict, on_event: Callable[[dict], None]) -> None:
 
 
 def _transcribe_prepared(reference: Path) -> str:
+    from services.model_setup import installed_model
+
     result = ""
 
     def save_text(event: dict) -> None:
@@ -200,7 +252,9 @@ def _transcribe_prepared(reference: Path) -> str:
     download_root = config.MODELS_DIR / "whisper"
     job = {
         "action": "transcribe", "reference": str(reference.absolute()),
-        "model": config.WHISPER_MODEL, "language": config.DEFAULT_LANGUAGE,
+        "model": str(installed_model("whisper-small") or config.WHISPER_MODEL)
+        if config.WHISPER_MODEL == "small" else config.WHISPER_MODEL,
+        "language": config.DEFAULT_LANGUAGE,
         "threads": config.CPU_THREADS, "download_root": str(download_root),
     }
     _run_worker(job, save_text)
@@ -211,6 +265,8 @@ def _transcribe_prepared(reference: Path) -> str:
 
 def transcribe_reference(reference_wav: Path) -> str:
     """Transcreve uma cópia preparada da referência no processo isolado."""
+    from services import voice
+
     source = _wav_source(reference_wav)
     with tempfile.TemporaryDirectory(prefix="ninecast_whisper_") as temporary:
         reference = Path(temporary) / "reference.wav"
@@ -225,6 +281,8 @@ def synthesize_chunks(
     progress_callback: Callable[[int, int], None] | None = None,
 ) -> list[dict]:
     """Executa um único worker por episódio e encaminha o progresso."""
+    import soundfile as sf
+
     if not chunks or len(chunks) != len(output_paths):
         raise ValueError("Informe um caminho de saída para cada trecho do Qwen3-TTS.")
     if progress_callback is not None and not callable(progress_callback):

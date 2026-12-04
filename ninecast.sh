@@ -51,9 +51,9 @@ if [[ "${1:-}" == "--install-desktop" ]]; then
     printf 'Atalho instalado em: %s\n' "$DESKTOP_FILE"
     exit 0
 fi
-if [[ ! -x "$PROJECT_DIR/.venv/bin/streamlit" ]]; then
-    printf 'Streamlit não encontrado no ambiente virtual. Execute: uv sync --locked\n' >&2
+if [[ ! -x "$PROJECT_DIR/.venv/bin/python" ]]; then
+    printf 'Ambiente virtual ausente. Execute uv sync --locked na pasta do projeto.\n' >&2
     exit 1
 fi
 cd "$PROJECT_DIR"
-exec "$PROJECT_DIR/.venv/bin/streamlit" run "$PROJECT_DIR/app.py" "$@"
+exec "$PROJECT_DIR/.venv/bin/python" -m uvicorn api:app --host 127.0.0.1 --port 8000 "$@"

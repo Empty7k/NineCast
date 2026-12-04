@@ -1,5 +1,38 @@
 # NineCast
 
+O NineCast v0.6.0 é um aplicativo local gratuito para transformar PDFs e roteiros em episódios MP3. O código é publicado sob [AGPL-3.0](LICENSE). Os modelos de voz e os componentes distribuídos têm [licenças próprias](NOTICE.md).
+
+## Usar a interface da v0.6.0
+
+No aplicativo instalado, abra o NineCast pelo ícone. Baixe os modelos de voz, cadastre uma voz autorizada com referências WAV, importe um PDF com texto ou cole seu roteiro e escolha **Gerar episódio**. A biblioteca inclui reprodução, ajuste de velocidade, saltos de 15 segundos e download. Em **Biblioteca → Importar biblioteca anterior**, indique o caminho completo da pasta `data` da v0.5.0 para copiar os episódios e perfis Qwen existentes.
+
+No checkout de desenvolvimento para Windows ou Linux, com `uv` e FFmpeg disponíveis, execute:
+
+```bash
+uv sync --locked
+uv run --locked uvicorn api:app --host 127.0.0.1 --port 8000
+```
+
+Abra [o NineCast](http://127.0.0.1:8000/) ou [a documentação da API](http://127.0.0.1:8000/docs). Os lançadores `ninecast.sh` e `ninecast.ps1` também iniciam essa interface. Para desenvolver com Qwen3-TTS, use a opção de instalação isolada do lançador do seu sistema nas instruções abaixo.
+
+### Compilar o instalador
+
+No GitHub Actions, o workflow **Instaladores do NineCast** prepara um `.exe` NSIS em Windows e um AppImage em Linux. Os artefatos de cada execução ficam disponíveis para validação da beta.
+
+Para compilar localmente, use `uv`, Rust e os [pré-requisitos do Tauri](https://v2.tauri.app/start/prerequisites/) do sistema correspondente. Instale a CLI com `cargo install tauri-cli --version '^2' --locked` e prepare os recursos com `uv run --no-project --python 3.12.16 desktop/stage.py`. No Windows, compile com `cargo tauri build --ci --bundles nsis`. No Linux, instale também a biblioteca TBB e indique ao empacotador onde estão as bibliotecas do PyTorch incluídas no pacote.
+
+```bash
+site="$PWD/src-tauri/runtime/python/lib/python3.12/site-packages"
+LD_LIBRARY_PATH="$site/torch/lib:$site/torchaudio/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+  APPIMAGE_EXTRACT_AND_RUN=1 cargo tauri build --ci --bundles appimage
+```
+
+O [plano da v0.6.0](docs/v0.6.0.md) contém os critérios de aceite de instalação, geração, reprodução e atualização.
+
+## Referência da versão 0.5.0
+
+As seções abaixo documentam a interface Streamlit e os serviços compartilhados da v0.5.0. Para abrir essa interface de desenvolvimento, use `uv run --locked streamlit run app.py`.
+
 Transforme seus conteúdos de estudo, anotações e PDFs em episódios de podcast narrados com clonagem de voz — **100% local, gratuito e open-source**.
 
 ## 1. Visão geral e proposta
@@ -25,7 +58,7 @@ O NineCast foi projetado para rodar em **CPU** (sem necessidade de GPU dedicada)
 
 | Recurso | Mínimo recomendado *(XTTS-v2)* | Recomendado *(Qwen3-TTS + IA local)* |
 |---|---|---|
-| **Sistema operacional** | Linux x86_64 | Linux x86_64 |
+| **Sistema operacional** | Linux x86_64 ou Windows x64 | Linux x86_64 ou Windows x64 |
 | **Processador (CPU)** | 4 núcleos físicos ou mais | 6 núcleos físicos ou mais |
 | **Memória RAM** | 8 GB | 16 GB *(modelos 8B+ exigem RAM livre extra)* |
 | **Espaço livre em disco** | ~3 GB *(ambiente + XTTS-v2)* | ~8–12 GB *(+ Qwen3-TTS, Whisper e modelos Ollama)* |
@@ -40,7 +73,7 @@ O NineCast foi projetado para rodar em **CPU** (sem necessidade de GPU dedicada)
 
 ## 3. Tutorial de instalação passo a passo
 
-Siga os passos abaixo para deixar tudo pronto do zero:
+Os passos abaixo usam Linux. No Windows, siga a seção [Instalação e execução no Windows](#instalação-e-execução-no-windows).
 
 ### Passo 1 — Instalar dependências do sistema (`ffmpeg`, `uv` e opcionalmente `ollama`)
 
@@ -129,7 +162,7 @@ Na raiz do repositório:
 ```bash
 ./ninecast.sh
 ```
-O NineCast abrirá localmente em `http://127.0.0.1:8501`. Pressione `Ctrl+C` no terminal para encerrar.
+O lançador atual serve a interface da v0.6.0 em `http://127.0.0.1:8000`. Pressione `Ctrl+C` no terminal para encerrar.
 
 ### Opção B — Criar atalho no menu de aplicativos do Linux
 ```bash
@@ -141,6 +174,38 @@ Gera `~/.local/share/applications/NineCast.desktop` apontando para o caminho atu
 ```bash
 .venv/bin/streamlit run app.py
 ```
+
+### Instalação e execução no Windows
+
+No PowerShell, instale o `uv` e o FFmpeg compartilhado. A versão compartilhada inclui as DLLs que o TorchCodec usa para ler áudio.
+
+```powershell
+winget install --id astral-sh.uv -e
+winget install --id Gyan.FFmpeg.Shared -e
+```
+
+Abra outro PowerShell na raiz do projeto. Se você extraiu o FFmpeg manualmente, adicione ao `PATH` a pasta `bin` que contém os executáveis e as DLLs. Os comandos abaixo instalam as dependências e iniciam o aplicativo.
+
+```powershell
+uv sync --locked
+uv run --locked streamlit run app.py
+```
+
+Acesse `http://127.0.0.1:8501` para a interface Streamlit deste exemplo. `powershell -NoProfile -ExecutionPolicy Bypass -File .\ninecast.ps1` inicia a interface atual em `http://127.0.0.1:8000`. A política usada nesse comando vale apenas para o processo iniciado.
+
+Para habilitar o Qwen3-TTS, instale o SoX.
+
+```powershell
+winget install --id ChrisBagwell.SoX -e
+```
+
+Em um novo PowerShell na raiz do projeto, rode o instalador do ambiente isolado.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\ninecast.ps1 -InstallQwenTts
+```
+
+O preparo de roteiros continua opcional. Para usá-lo, instale o Ollama com `winget install --id Ollama.Ollama -e` e baixe um modelo local, por exemplo `ollama pull qwen2.5:3b`.
 
 ---
 
@@ -227,10 +292,12 @@ NineCast/
 
 ## 8. Testes e validações
 
-Para executar toda a suíte automatizada (**108 testes**, rápida e sem exigir XTTS, Qwen ou Ollama em execução):
+Para executar a suíte automatizada sem carregar os modelos de XTTS, Qwen ou Ollama:
 ```bash
 .venv/bin/python -m unittest discover -s tests -p "test_*.py" -v
 ```
+
+No Windows, use `uv run --locked python -m unittest discover -s tests -p "test_*.py" -v`.
 
 ### Testes de integração real com XTTS-v2 (opcionais)
 Se houver amostras `.wav` em `data/voices/` e os pesos do XTTS-v2 em `data/models/`:
@@ -262,8 +329,17 @@ COQUI_TOS_AGREED=1 .venv/bin/python tests/test_audio_service.py --integration
 
 ---
 
-## 10. Próximas implementações previstas
+## 10. Desenvolvimento posterior à v0.6.0
 
-- **Nova interface visual e player de estudo (`v0.6.0`):** migração da camada visual (saindo do Streamlit para uma interface web dedicada mantendo `services/` intacto) com player completo (controle de velocidade `1.25×`/`1.5×`/`2×`, salto rápido de ±15 s), streaming de áudio direto do disco e fila em segundo plano com botão real de cancelar.
+O [plano da v0.6.0](docs/v0.6.0.md) detalha a API, a nova interface, os instaladores e os critérios de aceite da beta para Windows e Linux.
+
+Para testar a primeira etapa da migração em desenvolvimento, inicie a API local.
+
+```bash
+uv run --locked uvicorn api:app --host 127.0.0.1 --port 8000
+```
+
+A documentação interativa fica em [127.0.0.1:8000/docs](http://127.0.0.1:8000/docs). A rota de extração recebe o arquivo PDF no corpo da requisição com `Content-Type: application/pdf`.
+
 - **Suporte opcional a OCR local:** leitura de PDFs e apostilas digitalizadas sem camada de texto.
 - **Conversão automática de amostras de voz:** aceitar formatos como `.mp3`, `.m4a` e `.ogg` direto no cadastro de voz.

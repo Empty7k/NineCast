@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 
 
+@unittest.skipIf(os.name == "nt", "Lançador Bash para Linux.")
 class LauncherTests(unittest.TestCase):
     def test_qwen_installer_uses_separate_python_and_cpu_wheels(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -63,6 +64,20 @@ class LauncherTests(unittest.TestCase):
             launcher = Path(temporary) / "ninecast.sh"
             shutil.copy2(Path(__file__).resolve().parent.parent / "ninecast.sh", launcher)
             result = subprocess.run([str(launcher)], capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("uv sync --locked", result.stderr)
+
+
+@unittest.skipUnless(os.name == "nt", "Lançador PowerShell para Windows.")
+class WindowsLauncherTests(unittest.TestCase):
+    def test_missing_venv_has_actionable_message(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            launcher = Path(temporary) / "ninecast.ps1"
+            shutil.copy2(Path(__file__).resolve().parent.parent / launcher.name, launcher)
+            result = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(launcher)],
+                capture_output=True, text=True,
+            )
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("uv sync --locked", result.stderr)
 

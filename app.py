@@ -85,7 +85,7 @@ with st.sidebar:
     uses_qwen = selected_engine == "qwen3_06b"
     engine_available = not uses_qwen or qwen_tts.is_available()
     if not engine_available:
-        st.warning("Qwen3-TTS indisponível. Execute `./ninecast.sh --install-qwen-tts` no terminal.")
+        st.warning(f"Qwen3-TTS indisponível. Execute `{qwen_tts.INSTALL_COMMAND}` no terminal.")
     voice_service = qwen_tts if uses_qwen else voice
     selection_key = "qwen_voice_selection" if uses_qwen else "voice_selection"
     if message := st.session_state.pop("voice_success", None):

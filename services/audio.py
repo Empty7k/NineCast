@@ -15,43 +15,10 @@ from typing import Callable
 import config
 import numpy as np
 from services import qwen_tts, tts_text, voice
+from services.tts_catalog import TTS_ENGINES, describe_tts_engine
+from services.tts_text import split_text_into_chunks
 
 normalize_text_for_tts = tts_text.normalize_text_for_tts
-
-TTS_ENGINES = {
-    "xtts": {
-        "label": "XTTS-v2",
-        "perfil": "Mais rápido em CPU",
-        "velocidade_cpu": "Rápido (~3×)",
-        "ram_estimada": "~3,5 GB RAM",
-        "licenca": "CPML (não comercial)",
-        "requires_cpml": True,
-        "requires_transcript": False,
-        "vantagens": "Geração mais rápida; aceita 1 a 5 WAVs sem transcrição.",
-        "desvantagens": "Voz um pouco mais robótica; uso não comercial.",
-        "recomendado_para": "Episódios longos ou uso rápido.",
-    },
-    "qwen3_06b": {
-        "label": "Qwen3-TTS 0.6B",
-        "perfil": "Voz mais natural e fiel",
-        "velocidade_cpu": "Moderado (~7×)",
-        "ram_estimada": "~4,5 GB RAM",
-        "licenca": "Apache-2.0",
-        "requires_cpml": False,
-        "requires_transcript": True,
-        "vantagens": "Timbre mais fiel; licença livre; libera a RAM ao terminar.",
-        "desvantagens": "~2× mais lento em CPU; requer instalação isolada.",
-        "recomendado_para": "Máxima fidelidade (1 a 3 WAVs com transcrição automática).",
-    },
-}
-
-
-def describe_tts_engine(engine_id: str) -> dict:
-    try:
-        return TTS_ENGINES[engine_id].copy()
-    except (KeyError, TypeError) as exc:
-        raise ValueError("Selecione um motor de voz conhecido.") from exc
-
 
 _FILTERS = (
     "highpass=f=80,"
@@ -60,72 +27,6 @@ _FILTERS = (
 )
 _PEAK_LIMIT = 10 ** (-1 / 20)
 _MAX_RMS_GAIN = 10 ** (6 / 20)
-_ABBREVIATIONS = {
-    "sr.", "sra.", "srta.", "dr.", "dra.", "prof.", "profa.", "ex.",
-    "p.ex.", "etc.", "vs.", "av.", "nº.", "no.", "pág.", "fig.",
-}
-_ENDING = re.compile(r"[.!?;]+[\"'’”»\)\]]*(?=\s|$)")
-_INTERMEDIATE = re.compile(r"(?:[, :]|--)[\"'’”»\)\]]*(?=\s|$)")
-
-
-def _terminal_breaks(text: str) -> list[int]:
-    breaks = []
-    for match in _ENDING.finditer(text):
-        end = match.end()
-        word = text[:match.start()].split()[-1] if text[:match.start()].split() else ""
-        punctuation = match.group().rstrip("\"'’”»)]")
-        token = (word + punctuation).lower().strip("\"'‘“«(")
-        if (punctuation == "." and (token in _ABBREVIATIONS
-                or re.fullmatch(r"(?:[a-zá-ú]\.){1,}", token, re.IGNORECASE))):
-            continue
-        breaks.append(end)
-    return breaks
-
-
-def _paragraph_chunks(paragraph: str, max_chars: int) -> list[str]:
-    remaining = " ".join(paragraph.split())
-    chunks = []
-    while len(remaining) > max_chars:
-        terminal = [p for p in _terminal_breaks(remaining) if 20 <= p <= max_chars]
-        intermediate = [m.end() for m in _INTERMEDIATE.finditer(remaining)
-                        if 20 <= m.end() <= max_chars and m.group().strip()]
-        whitespace = [m.start() for m in re.finditer(r"\s+", remaining)
-                      if 20 <= m.start() <= max_chars]
-        # Prioriza o fim de frase, depois pontuação intermediária e limites de palavras.
-        cut = (terminal or intermediate or whitespace or [max_chars])[-1]
-        chunk, remaining = remaining[:cut].strip(), remaining[cut:].strip()
-        if chunk:
-            chunks.append(chunk)
-    if remaining:
-        chunks.append(remaining)
-    # Se o último pedaço for muito curto, redistribui palavras do anterior quando possível.
-    if len(chunks) > 1 and len(chunks[-1]) < 20:
-        previous, tail = chunks[-2:]
-        while len(tail) < 20 and " " in previous:
-            prefix, last = previous.rsplit(" ", 1)
-            candidate = f"{last} {tail}"
-            if len(prefix) < 20 or len(candidate) > max_chars:
-                break
-            previous, tail = prefix, candidate
-        chunks[-2:] = [previous, tail]
-    return chunks
-
-
-def _chunks_with_paragraphs(text: str, max_chars: int) -> list[tuple[str, int]]:
-    if not isinstance(text, str) or not text.strip():
-        raise ValueError("Digite um texto não vazio para gerar o podcast.")
-    if not isinstance(max_chars, int) or isinstance(max_chars, bool) or max_chars < 20:
-        raise ValueError("max_chars deve ser um inteiro de pelo menos 20 caracteres.")
-    chunks = []
-    paragraphs = [p for p in re.split(r"\r\n|\r|\n", text) if p.strip()]
-    for index, paragraph in enumerate(paragraphs):
-        chunks.extend((chunk, index) for chunk in _paragraph_chunks(paragraph, max_chars))
-    return chunks
-
-
-def split_text_into_chunks(text: str, max_chars: int = 220) -> list[str]:
-    """Fatia texto bruto; normalize antes para estimar os blocos reais de TTS."""
-    return [chunk for chunk, _ in _chunks_with_paragraphs(text, max_chars)]
 
 
 def _sanitize_episode_title(title: str) -> str:
@@ -257,7 +158,7 @@ def generate_podcast(
     describe_tts_engine(engine)
     normalized_text = tts_text.normalize_text_for_tts(text)
     max_chars = config.QWEN_TTS_MAX_CHARS if engine == "qwen3_06b" else config.XTTS_MAX_CHARS
-    chunks = _chunks_with_paragraphs(normalized_text, max_chars)
+    chunks = tts_text.chunks_with_paragraphs(normalized_text, max_chars)
     if progress_callback is not None and not callable(progress_callback):
         raise TypeError("progress_callback deve ser uma função ou None.")
     ffmpeg = shutil.which("ffmpeg")
