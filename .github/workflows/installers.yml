@@ -2,11 +2,19 @@ name: Instaladores do NineCast
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Tag de uma Release existente para anexar os instaladores (opcional)'
+        required: false
+        default: ''
+        type: string
   push:
     branches: ['v0.6/**']
+  release:
+    types: [published]
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   package:
@@ -91,3 +99,18 @@ jobs:
           path: ${{ matrix.artifacts }}
           if-no-files-found: error
           compression-level: 0
+
+      - name: Anexar instalador à Release do GitHub
+        if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.release_tag }}
+        run: |
+          shopt -s nullglob
+          files=(${{ matrix.artifacts }})
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "Nenhum instalador encontrado para ${{ matrix.artifacts }}" >&2
+            exit 1
+          fi
+          gh release upload "$RELEASE_TAG" "${files[@]}" --repo "${{ github.repository }}" --clobber
