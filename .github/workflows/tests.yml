@@ -1,0 +1,44 @@
+name: Testes do NineCast
+
+on:
+  push:
+    branches: [main, develop, 'v0.6/**']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: '0.13.12'
+          enable-cache: true
+
+      - name: Instalar FFmpeg no Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+
+      - name: Instalar FFmpeg no Windows
+        if: runner.os == 'Windows'
+        run: choco install ffmpeg -y --no-progress
+
+      - name: Instalar dependências do projeto
+        run: uv sync --locked
+
+      - name: Executar testes
+        run: uv run --locked python -m unittest discover -s tests -p "test_*.py" -v

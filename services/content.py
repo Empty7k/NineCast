@@ -40,3 +40,14 @@ def extract_pdf_text(data: bytes) -> str:
     # Apenas uma quebra de linha: não une palavras através de parágrafos.
     text = re.sub(r"(\b\w+)-[^\S\n\r]*\r?\n[^\S\n\r]*(\w+\b)", r"\1\2", text)
     return re.sub(r'\n[ \t]*\n(?:[ \t]*\n)+', '\n\n', text)
+
+
+if __name__ == "__main__":
+    import json
+    import sys
+
+    try:
+        result = {"text": extract_pdf_text(sys.stdin.buffer.read())}
+    except ValueError as exc:
+        result = {"error": str(exc)}
+    print(json.dumps(result))

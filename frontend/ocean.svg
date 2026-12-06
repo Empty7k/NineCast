@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 620 220" fill="none">
+  <defs>
+    <linearGradient id="tide" x1="0" y1="200" x2="580" y2="0" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#61bdb9" stop-opacity="0"/>
+      <stop offset=".53" stop-color="#63c7bf"/>
+      <stop offset="1" stop-color="#a9a2d9" stop-opacity=".4"/>
+    </linearGradient>
+  </defs>
+  <g stroke="url(#tide)">
+    <path d="M0 209C125 204 171 120 299 122c95 1 143 69 238 25 32-15 52-42 83-48"/>
+    <path d="M0 196c116-2 171-89 290-89 110 0 158 69 240 24 36-19 62-53 90-56"/>
+    <path d="M0 181c114 3 175-89 281-91 114-2 167 70 245 24 36-21 64-62 94-65"/>
+    <path d="M0 165c110 8 174-88 273-92 119-6 169 70 248 23 35-21 70-72 99-71"/>
+    <path d="M0 149c101 10 174-88 270-94 123-8 173 69 246 23 37-24 69-78 104-78"/>
+  </g>
+  <circle cx="479" cy="42" r="15" stroke="#8ccdc9" stroke-opacity=".55"/>
+  <circle cx="479" cy="42" r="4" fill="#b2ded7" fill-opacity=".75"/>
+</svg>

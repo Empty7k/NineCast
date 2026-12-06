@@ -343,7 +343,7 @@ class AppTests(unittest.TestCase):
              mock.patch.object(audio, "generate_podcast") as generate:
             app = self.app().run()
             self.assertEqual(app.selectbox(key="tts_engine").value, "qwen3_06b")
-            self.assertTrue(any("--install-qwen-tts" in w.value for w in app.warning))
+            self.assertTrue(any(qwen_tts.INSTALL_COMMAND in w.value for w in app.warning))
             app.text_area(key="script_text").input("Texto para o episódio.")
             next(b for b in app.button if b.label == "🎙️ Gerar Podcast").click().run()
             self.assertTrue(any("Instale o Qwen3-TTS" in e.value for e in app.error))
